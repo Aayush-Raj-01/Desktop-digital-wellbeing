@@ -22,3 +22,22 @@ contextBridge.exposeInMainWorld('ipcRenderer', {
   // You can expose other APTs you need here.
   // ...
 })
+
+contextBridge.exposeInMainWorld('traceTime', {
+  getStatus: () => ipcRenderer.invoke('tracker:status'),
+  startTracker: () => ipcRenderer.invoke('tracker:start'),
+  stopTracker: () => ipcRenderer.invoke('tracker:stop'),
+  getDashboard: () => ipcRenderer.invoke('db:get-dashboard'),
+  getIgnoredProcesses: () => ipcRenderer.invoke('ignore:get'),
+  saveIgnoredProcesses: (entries: string[]) => ipcRenderer.invoke('ignore:save', entries),
+  onTrackerEvent: (callback: (event: Record<string, unknown>) => void) => {
+    const listener = (_: unknown, evt: Record<string, unknown>) => callback(evt)
+    ipcRenderer.on('tracker:event', listener)
+    return () => ipcRenderer.off('tracker:event', listener)
+  },
+  onStatusChanged: (callback: (status: { running: boolean; code?: number }) => void) => {
+    const listener = (_: unknown, s: { running: boolean; code?: number }) => callback(s)
+    ipcRenderer.on('tracker:status-changed', listener)
+    return () => ipcRenderer.off('tracker:status-changed', listener)
+  },
+})
