@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('traceTime', {
   startTracker: () => ipcRenderer.invoke('tracker:start'),
   stopTracker: () => ipcRenderer.invoke('tracker:stop'),
   getDashboard: () => ipcRenderer.invoke('db:get-dashboard'),
+  getDayData: (dateStr: string) => ipcRenderer.invoke('db:get-day-data', dateStr),
   getIgnoredProcesses: () => ipcRenderer.invoke('ignore:get'),
   saveIgnoredProcesses: (entries: string[]) => ipcRenderer.invoke('ignore:save', entries),
   onTrackerEvent: (callback: (event: Record<string, unknown>) => void) => {

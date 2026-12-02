@@ -27,11 +27,32 @@ export interface SessionRow {
   process_count: number
 }
 
+export interface TodayInterval {
+  start_time: number
+  end_time: number | null
+  is_active: number
+}
+
 export interface DashboardData {
   activeApps: ActiveAppRow[]
   appTotals: AppTotalRow[]
   recentSessions: SessionRow[]
-  firstOpenToday: number | null
+  todayStartSec: number
+  todayIntervals: TodayInterval[]
+}
+
+export interface DayAppTotalRow {
+  app_key: string
+  app_name: string
+  session_count: number
+  total_duration: number
+}
+
+export interface DayData {
+  date: string
+  totalOpenSeconds: number
+  appTotals: DayAppTotalRow[]
+  sessions: SessionRow[]
 }
 
 declare global {
@@ -41,6 +62,7 @@ declare global {
       startTracker: () => Promise<{ running: boolean; pid: number | null }>
       stopTracker: () => Promise<void>
       getDashboard: () => Promise<DashboardData>
+      getDayData: (dateStr: string) => Promise<DayData>
       getIgnoredProcesses: () => Promise<string[]>
       saveIgnoredProcesses: (entries: string[]) => Promise<string[]>
       onTrackerEvent: (callback: (event: Record<string, unknown>) => void) => () => void

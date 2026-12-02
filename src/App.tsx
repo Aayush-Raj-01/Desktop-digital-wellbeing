@@ -4,15 +4,37 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts'
 import './App.css'
-import type { DashboardData } from './vite-env.d'
+import type { DashboardData, DayData, TodayInterval } from './vite-env.d'
 
-type TabId = 'overview' | 'sessions' | 'ignored'
+type TabId = 'overview' | 'breakdown' | 'history' | 'sessions' | 'ignored'
+
+const PIE_COLORS = [
+  '#2563eb',
+  '#0d9488',
+  '#d97706',
+  '#7c3aed',
+  '#db2777',
+  '#16a34a',
+  '#ea580c',
+  '#0284c7',
+  '#65a30d',
+  '#9333ea',
+  '#e11d48',
+  '#059669',
+  '#ca8a04',
+  '#4f46e5',
+  '#0891b2',
+]
+const OTHER_COLOR = '#94a3b8'
 
 function formatDuration(totalSeconds: number): string {
   const secs = Math.max(0, Math.floor(totalSeconds))
@@ -33,11 +55,65 @@ function formatTime(epochSeconds: number | null): string {
   })
 }
 
+function toLocalDateInputValue(date: Date): string {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function getYesterdayDateStr(): string {
+  const d = new Date()
+  d.setDate(d.getDate() - 1)
+  return toLocalDateInputValue(d)
+}
+
+function computeMergedOpenSeconds(
+  intervals: TodayInterval[],
+  dayStartSec: number,
+  nowSec: number,
+): number {
+  if (intervals.length === 0 || dayStartSec <= 0) return 0
+  const dayEndSec = dayStartSec + 86400
+  const upperBound = Math.min(nowSec, dayEndSec)
+  const clamped: Array<[number, number]> = []
+
+  for (const item of intervals) {
+    const start = Math.max(dayStartSec, item.start_time)
+    const rawEnd = item.is_active ? nowSec : (item.end_time ?? item.start_time)
+    const end = Math.min(upperBound, rawEnd)
+    if (end > start) {
+      clamped.push([start, end])
+    }
+  }
+
+  if (clamped.length === 0) return 0
+  clamped.sort((a, b) => a[0] - b[0])
+
+  let total = 0
+  let curStart = clamped[0][0]
+  let curEnd = clamped[0][1]
+
+  for (let i = 1; i < clamped.length; i++) {
+    const [s, e] = clamped[i]
+    if (s <= curEnd) {
+      curEnd = Math.max(curEnd, e)
+    } else {
+      total += curEnd - curStart
+      curStart = s
+      curEnd = e
+    }
+  }
+  total += curEnd - curStart
+  return total
+}
+
 const EMPTY_DASHBOARD: DashboardData = {
   activeApps: [],
   appTotals: [],
   recentSessions: [],
-  firstOpenToday: null,
+  todayStartSec: 0,
+  todayIntervals: [],
 }
 
 function App() {
@@ -47,6 +123,15 @@ function App() {
     pid: null,
   })
   const [dashboard, setDashboard] = useState<DashboardData>(EMPTY_DASHBOARD)
+  const [selectedDate, setSelectedDate] = useState<string>(() =>
+    getYesterdayDateStr(),
+  )
+  const [dayData, setDayData] = useState<DayData>({
+    date: getYesterdayDateStr(),
+    totalOpenSeconds: 0,
+    appTotals: [],
+    sessions: [],
+  })
   const [ignored, setIgnored] = useState<string[]>([])
   const [newIgnore, setNewIgnore] = useState('')
   const [search, setSearch] = useState('')
@@ -62,6 +147,11 @@ function App() {
     setStatus(nextStatus)
     setDashboard(nextDash)
     setIgnored(nextIgnore)
+  }, [])
+
+  const loadSelectedDay = useCallback(async (dateStr: string) => {
+    const data = await window.traceTime.getDayData(dateStr)
+    setDayData(data)
   }, [])
 
   useEffect(() => {
@@ -100,10 +190,19 @@ function App() {
     }
   }, [refreshAll])
 
+  useEffect(() => {
+    if (tab === 'history') {
+      void loadSelectedDay(selectedDate)
+    }
+  }, [tab, selectedDate, loadSelectedDay])
+
   const activeTimeSeconds = useMemo(() => {
-    if (!dashboard.firstOpenToday) return 0
-    return Math.max(0, nowSec - dashboard.firstOpenToday)
-  }, [dashboard.firstOpenToday, nowSec])
+    return computeMergedOpenSeconds(
+      dashboard.todayIntervals,
+      dashboard.todayStartSec,
+      nowSec,
+    )
+  }, [dashboard.todayIntervals, dashboard.todayStartSec, nowSec])
 
   const activeProcessCount = useMemo(() => {
     return dashboard.activeApps.reduce((sum, app) => sum + app.process_count, 0)
@@ -116,6 +215,55 @@ function App() {
       totalSeconds: app.total_duration,
     }))
   }, [dashboard.appTotals])
+
+  const pieBreakdown = useMemo(() => {
+    const nonZero = dashboard.appTotals.filter((a) => a.total_duration > 0)
+    const totalSec = nonZero.reduce((sum, a) => sum + a.total_duration, 0)
+    if (totalSec === 0) {
+      return { slices: [], lessUsedApps: [], totalSec: 0, mainCount: 0 }
+    }
+
+    const maxIndividual = 15
+    const minShare = 0.015 // < 1.5% is treated as very less used
+    const mainApps: typeof nonZero = []
+    const lessUsedApps: typeof nonZero = []
+
+    for (const app of nonZero) {
+      const share = app.total_duration / totalSec
+      if (mainApps.length < maxIndividual && (share >= minShare || mainApps.length < 5)) {
+        mainApps.push(app)
+      } else {
+        lessUsedApps.push(app)
+      }
+    }
+
+    const slices = mainApps.map((app, idx) => ({
+      name: app.app_name.replace(/\.exe$/i, ''),
+      value: app.total_duration,
+      pct: Math.round((app.total_duration / totalSec) * 100),
+      color: PIE_COLORS[idx % PIE_COLORS.length],
+    }))
+
+    if (lessUsedApps.length > 0) {
+      const restTotal = lessUsedApps.reduce((sum, a) => sum + a.total_duration, 0)
+      slices.push({
+        name: `Less used (${lessUsedApps.length} apps)`,
+        value: restTotal,
+        pct: Math.max(1, Math.round((restTotal / totalSec) * 100)),
+        color: OTHER_COLOR,
+      })
+    }
+
+    return { slices, lessUsedApps, totalSec, mainCount: mainApps.length }
+  }, [dashboard.appTotals])
+
+  const historyChartData = useMemo(() => {
+    return dayData.appTotals.slice(0, 8).map((app) => ({
+      name: app.app_name.replace(/\.exe$/i, ''),
+      minutes: Number((app.total_duration / 60).toFixed(1)),
+      totalSeconds: app.total_duration,
+    }))
+  }, [dayData.appTotals])
 
   const filteredSessions = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -162,18 +310,28 @@ function App() {
     await refreshAll()
   }
 
+  const todayDateStr = toLocalDateInputValue(new Date())
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
           <h1>TraceTime</h1>
-          <span className={`status-text ${status.running ? 'running' : 'stopped'}`}>
+          <span
+            className={`status-text ${status.running ? 'running' : 'stopped'}`}
+          >
             {status.running ? `Running (PID ${status.pid ?? '—'})` : 'Stopped'}
           </span>
         </div>
 
         <div className="controls">
-          <button className="btn" onClick={() => void refreshAll()}>
+          <button
+            className="btn"
+            onClick={() => {
+              void refreshAll()
+              if (tab === 'history') void loadSelectedDay(selectedDate)
+            }}
+          >
             <RefreshCw size={14} />
             Refresh
           </button>
@@ -200,7 +358,7 @@ function App() {
 
       <section className="summary-strip">
         <div className="summary-item">
-          <div className="summary-label">Active Time (Since First Open Today)</div>
+          <div className="summary-label">Total Time Opened Today</div>
           <div className="summary-value">{formatDuration(activeTimeSeconds)}</div>
         </div>
         <div className="summary-item">
@@ -221,6 +379,18 @@ function App() {
           Overview
         </button>
         <button
+          className={`tab-btn ${tab === 'breakdown' ? 'active' : ''}`}
+          onClick={() => setTab('breakdown')}
+        >
+          Usage Pie
+        </button>
+        <button
+          className={`tab-btn ${tab === 'history' ? 'active' : ''}`}
+          onClick={() => setTab('history')}
+        >
+          Previous Days
+        </button>
+        <button
           className={`tab-btn ${tab === 'sessions' ? 'active' : ''}`}
           onClick={() => setTab('sessions')}
         >
@@ -239,7 +409,7 @@ function App() {
           <div className="two-col">
             <section className="panel">
               <div className="panel-header">
-                <h2>Total Time by App</h2>
+                <h2>Total Time by App (Today)</h2>
                 <span className="subtle">Minutes</span>
               </div>
               {chartData.length === 0 ? (
@@ -306,7 +476,13 @@ function App() {
                         </div>
                       </div>
                       <span className="duration-mono">
-                        {formatDuration(Math.max(0, nowSec - app.start_time))}
+                        {formatDuration(
+                          Math.max(
+                            0,
+                            nowSec -
+                              Math.max(dashboard.todayStartSec, app.start_time),
+                          ),
+                        )}
                       </span>
                     </div>
                   ))}
@@ -317,7 +493,7 @@ function App() {
 
           <section className="panel">
             <div className="panel-header">
-              <h2>Applications</h2>
+              <h2>Applications (Today)</h2>
             </div>
             {dashboard.appTotals.length === 0 ? (
               <div className="empty-state">No usage data recorded yet.</div>
@@ -352,6 +528,240 @@ function App() {
               </div>
             )}
           </section>
+        </>
+      )}
+
+      {tab === 'breakdown' && (
+        <div className="pie-layout">
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Most &amp; Less Used Apps (Today)</h2>
+              <span className="subtle">
+                {pieBreakdown.mainCount} apps
+                {pieBreakdown.lessUsedApps.length > 0
+                  ? ` + ${pieBreakdown.lessUsedApps.length} very less used`
+                  : ''}
+              </span>
+            </div>
+            {pieBreakdown.slices.length === 0 ? (
+              <div className="empty-state">No usage data recorded today yet.</div>
+            ) : (
+              <div style={{ width: '100%', height: 300 }}>
+                <ResponsiveContainer>
+                  <PieChart>
+                    <Pie
+                      data={pieBreakdown.slices}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={62}
+                      outerRadius={112}
+                      paddingAngle={2}
+                    >
+                      {pieBreakdown.slices.map((slice) => (
+                        <Cell key={slice.name} fill={slice.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(value) => [
+                        formatDuration(Number(value ?? 0)),
+                        'Time Today',
+                      ]}
+                      contentStyle={{
+                        background: '#ffffff',
+                        border: '1px solid #d4d4d8',
+                        borderRadius: 5,
+                        color: '#18181b',
+                        fontSize: 12,
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Breakdown</h2>
+              <span className="subtle">
+                {formatDuration(pieBreakdown.totalSec)} total app time
+              </span>
+            </div>
+            {pieBreakdown.slices.length === 0 ? (
+              <div className="empty-state">No breakdown available yet.</div>
+            ) : (
+              <div className="legend-list">
+                {pieBreakdown.slices.map((slice) => (
+                  <div className="legend-row" key={slice.name}>
+                    <div className="legend-left">
+                      <span
+                        className="legend-swatch"
+                        style={{ backgroundColor: slice.color }}
+                      />
+                      <span className="app-name">{slice.name}</span>
+                    </div>
+                    <div className="legend-right">
+                      <span className="legend-pct">{slice.pct}%</span>
+                      <span className="duration-mono">
+                        {formatDuration(slice.value)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {pieBreakdown.lessUsedApps.length > 0 && (
+              <>
+                <div className="panel-header" style={{ marginTop: 6 }}>
+                  <h2>Less Used Apps ({pieBreakdown.lessUsedApps.length})</h2>
+                </div>
+                <div className="active-list">
+                  {pieBreakdown.lessUsedApps.map((app) => (
+                    <div className="active-row" key={app.app_key}>
+                      <span className="app-name">{app.app_name}</span>
+                      <span className="duration-mono">
+                        {formatDuration(app.total_duration)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+
+      {tab === 'history' && (
+        <>
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Previous Day Usage</h2>
+              <div className="date-controls">
+                <button
+                  className="btn"
+                  onClick={() => setSelectedDate(getYesterdayDateStr())}
+                >
+                  Yesterday
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => setSelectedDate(todayDateStr)}
+                >
+                  Today
+                </button>
+                <input
+                  type="date"
+                  className="text-input"
+                  max={todayDateStr}
+                  value={selectedDate}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedDate(e.target.value)
+                  }}
+                />
+              </div>
+            </div>
+          </section>
+
+          <section className="summary-strip">
+            <div className="summary-item">
+              <div className="summary-label">Total Time Opened ({dayData.date})</div>
+              <div className="summary-value">
+                {formatDuration(dayData.totalOpenSeconds)}
+              </div>
+            </div>
+            <div className="summary-item">
+              <div className="summary-label">Apps Used</div>
+              <div className="summary-value">{dayData.appTotals.length}</div>
+            </div>
+            <div className="summary-item">
+              <div className="summary-label">Sessions</div>
+              <div className="summary-value">{dayData.sessions.length}</div>
+            </div>
+          </section>
+
+          <div className="two-col">
+            <section className="panel">
+              <div className="panel-header">
+                <h2>App Time ({dayData.date})</h2>
+                <span className="subtle">Minutes</span>
+              </div>
+              {historyChartData.length === 0 ? (
+                <div className="empty-state">No data recorded for {dayData.date}.</div>
+              ) : (
+                <div style={{ width: '100%', height: 280 }}>
+                  <ResponsiveContainer>
+                    <BarChart
+                      data={historyChartData}
+                      layout="vertical"
+                      margin={{ top: 4, right: 20, left: 10, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#f4f4f5" />
+                      <XAxis type="number" stroke="#71717a" fontSize={12} />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        width={110}
+                        stroke="#52525b"
+                        fontSize={12}
+                      />
+                      <Tooltip
+                        formatter={(_value, _name, item) => [
+                          formatDuration(
+                            Number(
+                              (item?.payload as { totalSeconds?: number })
+                                ?.totalSeconds ?? 0,
+                            ),
+                          ),
+                          'Total Time',
+                        ]}
+                        contentStyle={{
+                          background: '#ffffff',
+                          border: '1px solid #d4d4d8',
+                          borderRadius: 5,
+                          color: '#18181b',
+                          fontSize: 12,
+                        }}
+                      />
+                      <Bar dataKey="minutes" fill="#2563eb" radius={[0, 4, 4, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <h2>Applications ({dayData.date})</h2>
+              </div>
+              {dayData.appTotals.length === 0 ? (
+                <div className="empty-state">No apps recorded for {dayData.date}.</div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Application</th>
+                        <th>Sessions</th>
+                        <th>Time</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dayData.appTotals.map((row) => (
+                        <tr key={row.app_key}>
+                          <td>{row.app_name}</td>
+                          <td>{row.session_count}</td>
+                          <td>{formatDuration(row.total_duration)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
         </>
       )}
 

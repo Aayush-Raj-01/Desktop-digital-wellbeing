@@ -1,213 +1,229 @@
-import { app, BrowserWindow, ipcMain } from "electron";
-import { execFile, spawn } from "node:child_process";
-import fs from "node:fs";
-import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-const __dirname$1 = path.dirname(fileURLToPath(import.meta.url));
-const execFileAsync = promisify(execFile);
-process.env.APP_ROOT = path.join(__dirname$1, "..");
-const VITE_DEV_SERVER_URL = process.env["VITE_DEV_SERVER_URL"];
-const MAIN_DIST = path.join(process.env.APP_ROOT, "dist-electron");
-const RENDERER_DIST = path.join(process.env.APP_ROOT, "dist");
-process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL ? path.join(process.env.APP_ROOT, "public") : RENDERER_DIST;
-let win;
-let trackerProc = null;
-let isQuitting = false;
-function getTrackPaths() {
-  const trackDir = app.isPackaged ? path.join(process.resourcesPath, "track") : path.join(process.env.APP_ROOT, "track");
-  return {
-    trackerExe: path.join(trackDir, "tracker.exe"),
-    dbPath: path.join(trackDir, "tracetime.db"),
-    ignorePath: path.join(trackDir, "ignored_processes.txt"),
-    logPath: path.join(trackDir, "tracker.log"),
-    sqliteExe: path.join(trackDir, "sqlite3.exe")
-  };
-}
-function startTracker() {
-  if (trackerProc && !trackerProc.killed) {
-    return { running: true, pid: trackerProc.pid ?? null };
-  }
-  const { trackerExe, dbPath, ignorePath, logPath } = getTrackPaths();
-  if (!fs.existsSync(trackerExe)) {
-    throw new Error(`tracker.exe not found at ${trackerExe}`);
-  }
-  const child = spawn(
-    trackerExe,
-    ["--db", dbPath, "--ignore", ignorePath, "--log", logPath, "--stdin-control"],
-    { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
-  );
-  trackerProc = child;
-  let buffer = "";
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => {
-    buffer += chunk;
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? "";
-    for (const raw of lines) {
-      const line = raw.trim();
-      if (!line.startsWith("{")) continue;
-      try {
-        const evt = JSON.parse(line);
-        win == null ? void 0 : win.webContents.send("tracker:event", evt);
-      } catch {
+import { app as u, BrowserWindow as j, ipcMain as _, nativeImage as b, Tray as L, Menu as F } from "electron";
+import { execFile as N, spawn as V } from "node:child_process";
+import d from "node:fs";
+import { promisify as W } from "node:util";
+import { fileURLToPath as q } from "node:url";
+import c from "node:path";
+const I = c.dirname(q(import.meta.url)), B = W(N);
+process.env.APP_ROOT = c.join(I, "..");
+const x = process.env.VITE_DEV_SERVER_URL, G = c.join(process.env.APP_ROOT, "dist-electron"), C = c.join(process.env.APP_ROOT, "dist");
+process.env.VITE_PUBLIC = x ? c.join(process.env.APP_ROOT, "public") : C;
+let a, p = null, P = !1, k = null;
+function $() {
+  const t = c.join(process.env.VITE_PUBLIC, "icon.png"), e = d.existsSync(t) ? b.createFromPath(t) : b.createEmpty();
+  k = new L(e), k.setToolTip("TraceTime — Running in background");
+  const s = F.buildFromTemplate([
+    {
+      label: "Open TraceTime",
+      click: () => {
+        !a || a.isDestroyed() ? R() : (a.show(), a.focus());
+      }
+    },
+    { type: "separator" },
+    {
+      label: "Quit TraceTime",
+      click: () => {
+        P = !0, u.quit();
       }
     }
+  ]);
+  k.setContextMenu(s), k.on("double-click", () => {
+    !a || a.isDestroyed() ? R() : (a.show(), a.focus());
   });
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk) => {
-    console.error("[tracker stderr]", chunk.trim());
-  });
-  child.on("exit", (code) => {
-    if (trackerProc === child) trackerProc = null;
-    win == null ? void 0 : win.webContents.send("tracker:status-changed", { running: false, code });
-  });
-  return { running: true, pid: child.pid ?? null };
 }
-function stopTracker() {
-  return new Promise((resolve) => {
-    const child = trackerProc;
-    if (!child) return resolve();
-    const fallback = setTimeout(() => {
-      if (!child.killed) child.kill();
-      resolve();
+function v() {
+  const t = u.isPackaged ? c.join(process.resourcesPath, "track") : c.join(process.env.APP_ROOT, "track");
+  return {
+    trackerExe: c.join(t, "tracker.exe"),
+    dbPath: c.join(t, "tracetime.db"),
+    ignorePath: c.join(t, "ignored_processes.txt"),
+    logPath: c.join(t, "tracker.log"),
+    sqliteExe: c.join(t, "sqlite3.exe")
+  };
+}
+function O() {
+  if (p && !p.killed)
+    return { running: !0, pid: p.pid ?? null };
+  const { trackerExe: t, dbPath: e, ignorePath: s, logPath: r } = v();
+  if (!d.existsSync(t))
+    throw new Error(`tracker.exe not found at ${t}`);
+  const n = V(
+    t,
+    ["--db", e, "--ignore", s, "--log", r, "--stdin-control"],
+    { windowsHide: !0, stdio: ["pipe", "pipe", "pipe"] }
+  );
+  p = n;
+  let o = "";
+  return n.stdout.setEncoding("utf8"), n.stdout.on("data", (l) => {
+    o += l;
+    const m = o.split(/\r?\n/);
+    o = m.pop() ?? "";
+    for (const f of m) {
+      const i = f.trim();
+      if (i.startsWith("{"))
+        try {
+          const h = JSON.parse(i);
+          a == null || a.webContents.send("tracker:event", h);
+        } catch {
+        }
+    }
+  }), n.stderr.setEncoding("utf8"), n.stderr.on("data", (l) => {
+    console.error("[tracker stderr]", l.trim());
+  }), n.on("exit", (l) => {
+    p === n && (p = null), a == null || a.webContents.send("tracker:status-changed", { running: !1, code: l });
+  }), { running: !0, pid: n.pid ?? null };
+}
+function A() {
+  return new Promise((t) => {
+    const e = p;
+    if (!e) return t();
+    const s = setTimeout(() => {
+      e.killed || e.kill(), t();
     }, 2500);
-    child.once("exit", () => {
-      clearTimeout(fallback);
-      resolve();
+    e.once("exit", () => {
+      clearTimeout(s), t();
     });
     try {
-      child.stdin.write("stop\n");
-      child.stdin.end();
+      e.stdin.write(`stop
+`), e.stdin.end();
     } catch {
-      child.kill();
+      e.kill();
     }
   });
 }
-async function runSqliteJson(sql) {
-  const { sqliteExe, dbPath } = getTrackPaths();
-  if (!fs.existsSync(dbPath) || !fs.existsSync(sqliteExe)) return [];
+async function S(t) {
+  const { sqliteExe: e, dbPath: s } = v();
+  if (!d.existsSync(s) || !d.existsSync(e)) return [];
   try {
-    const { stdout } = await execFileAsync(
-      sqliteExe,
-      ["-readonly", "-json", dbPath, sql],
-      { windowsHide: true, timeout: 5e3 }
-    );
-    const trimmed = stdout.trim();
-    return trimmed ? JSON.parse(trimmed) : [];
+    const { stdout: r } = await B(
+      e,
+      ["-readonly", "-json", s, t],
+      { windowsHide: !0, timeout: 5e3 }
+    ), n = r.trim();
+    return n ? JSON.parse(n) : [];
   } catch {
     return [];
   }
 }
-function createWindow() {
-  win = new BrowserWindow({
-    icon: path.join(process.env.VITE_PUBLIC, "electron-vite.svg"),
+function R() {
+  a = new j({
+    icon: c.join(process.env.VITE_PUBLIC, "electron-vite.svg"),
     webPreferences: {
-      preload: path.join(__dirname$1, "preload.mjs")
+      preload: c.join(I, "preload.mjs")
     }
-  });
-  win.setMenu(null);
-  win.webContents.on("did-finish-load", () => {
-    win == null ? void 0 : win.webContents.send("main-process-message", (/* @__PURE__ */ new Date()).toLocaleString());
-  });
-  if (VITE_DEV_SERVER_URL) {
-    win.loadURL(VITE_DEV_SERVER_URL);
-  } else {
-    win.loadFile(path.join(RENDERER_DIST, "index.html"));
-  }
+  }), a.setMenu(null), a.on("close", (t) => {
+    P || (t.preventDefault(), a == null || a.hide());
+  }), a.webContents.on("did-finish-load", () => {
+    a == null || a.webContents.send("main-process-message", (/* @__PURE__ */ new Date()).toLocaleString());
+  }), x ? a.loadURL(x) : a.loadFile(c.join(C, "index.html"));
 }
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-    win = null;
-  }
+u.on("window-all-closed", () => {
+  P && u.quit();
 });
-app.on("activate", () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow();
-  }
+u.on("activate", () => {
+  j.getAllWindows().length === 0 && R();
 });
-app.on("before-quit", async (e) => {
-  if (trackerProc && !isQuitting) {
-    e.preventDefault();
-    isQuitting = true;
-    await stopTracker();
-    app.quit();
-  }
+let w = !1;
+u.on("before-quit", async (t) => {
+  P = !0, p && !w && (t.preventDefault(), w = !0, await A(), u.quit());
 });
-app.whenReady().then(() => {
-  ipcMain.handle("tracker:start", () => startTracker());
-  ipcMain.handle("tracker:stop", () => stopTracker());
-  ipcMain.handle("tracker:status", () => ({
-    running: Boolean(trackerProc && !trackerProc.killed),
-    pid: (trackerProc == null ? void 0 : trackerProc.pid) ?? null
-  }));
-  ipcMain.handle("db:get-dashboard", async () => {
-    var _a;
-    const startOfDay = /* @__PURE__ */ new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const todayStartSec = Math.floor(startOfDay.getTime() / 1e3);
-    const [activeApps, appTotals, recentSessions, firstOpenRows] = await Promise.all([
-      runSqliteJson(`
+function D(t) {
+  if (t.length === 0) return 0;
+  t.sort((n, o) => n[0] - o[0]);
+  let e = 0, s = t[0][0], r = t[0][1];
+  for (let n = 1; n < t.length; n++) {
+    const [o, l] = t[n];
+    o <= r ? r = Math.max(r, l) : (e += r - s, s = o, r = l);
+  }
+  return e += r - s, e;
+}
+async function M(t, e) {
+  const s = Math.floor(Date.now() / 1e3), r = await S(`
+    SELECT id, app_name, app_key, start_time, end_time, is_active, process_count
+    FROM app_sessions
+    WHERE start_time < ${e}
+      AND (is_active = 1 OR end_time > ${t})
+    ORDER BY start_time DESC;
+  `), n = [], o = /* @__PURE__ */ new Map(), l = r.map((i) => {
+    const h = i.is_active ? s : i.end_time ?? i.start_time, E = Math.max(t, i.start_time), g = Math.min(e, s, h), y = Math.max(0, g - E);
+    y > 0 && n.push([E, g]);
+    const T = o.get(i.app_key);
+    return T ? (T.session_count += 1, i.is_active && (T.is_active = 1), y > 0 && T.intervals.push([E, g])) : o.set(i.app_key, {
+      app_key: i.app_key,
+      app_name: i.app_name,
+      session_count: 1,
+      is_active: i.is_active ? 1 : 0,
+      intervals: y > 0 ? [[E, g]] : []
+    }), {
+      ...i,
+      duration: y
+    };
+  }), m = D(n), f = Array.from(o.values()).map((i) => ({
+    app_key: i.app_key,
+    app_name: i.app_name,
+    session_count: i.session_count,
+    total_duration: D(i.intervals),
+    is_active: i.is_active
+  })).sort((i, h) => h.total_duration - i.total_duration);
+  return { totalOpenSeconds: m, appTotals: f, sessions: l };
+}
+u.whenReady().then(() => {
+  $(), _.handle("tracker:start", () => O()), _.handle("tracker:stop", () => A()), _.handle("tracker:status", () => ({
+    running: !!(p && !p.killed),
+    pid: (p == null ? void 0 : p.pid) ?? null
+  })), _.handle("db:get-dashboard", async () => {
+    const t = /* @__PURE__ */ new Date();
+    t.setHours(0, 0, 0, 0);
+    const e = Math.floor(t.getTime() / 1e3), s = e + 86400, [r, n, o, l] = await Promise.all([
+      S(`
         SELECT id, app_name, app_key, start_time, process_count
         FROM app_sessions
         WHERE is_active = 1
         ORDER BY start_time DESC;
       `),
-      runSqliteJson(`
-        SELECT
-          app_key,
-          MAX(app_name) AS app_name,
-          COUNT(*) AS session_count,
-          SUM(
-            CASE
-              WHEN is_active = 1 THEN MAX(0, CAST(strftime('%s','now') AS INTEGER) - start_time)
-              ELSE COALESCE(duration, 0)
-            END
-          ) AS total_duration,
-          MAX(is_active) AS is_active
-        FROM app_sessions
-        GROUP BY app_key
-        ORDER BY total_duration DESC
-        LIMIT 25;
-      `),
-      runSqliteJson(`
+      M(e, s),
+      S(`
         SELECT id, app_name, app_key, start_time, end_time, duration, is_active, process_count
         FROM app_sessions
         ORDER BY start_time DESC
         LIMIT 50;
       `),
-      runSqliteJson(`
-        SELECT MIN(start_time) AS first_open_today
+      S(`
+        SELECT start_time, end_time, is_active
         FROM app_sessions
-        WHERE start_time >= ${todayStartSec};
+        WHERE start_time < ${s}
+          AND (is_active = 1 OR end_time > ${e});
       `)
     ]);
-    const firstOpenToday = ((_a = firstOpenRows[0]) == null ? void 0 : _a.first_open_today) ?? null;
-    return { activeApps, appTotals, recentSessions, firstOpenToday };
-  });
-  ipcMain.handle("ignore:get", () => {
-    const { ignorePath } = getTrackPaths();
-    if (!fs.existsSync(ignorePath)) return [];
-    return fs.readFileSync(ignorePath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("#"));
-  });
-  ipcMain.handle("ignore:save", (_event, entries) => {
-    const { ignorePath } = getTrackPaths();
-    const normalized = Array.from(
+    return {
+      activeApps: r,
+      appTotals: n.appTotals.slice(0, 25),
+      recentSessions: o,
+      todayStartSec: e,
+      todayIntervals: l
+    };
+  }), _.handle("db:get-day-data", async (t, e) => {
+    const s = /^(\d{4})-(\d{2})-(\d{2})$/.exec(e);
+    if (!s)
+      return { date: e, totalOpenSeconds: 0, appTotals: [], sessions: [] };
+    const r = Number(s[1]), n = Number(s[2]) - 1, o = Number(s[3]), l = new Date(r, n, o, 0, 0, 0, 0), m = Math.floor(l.getTime() / 1e3), f = m + 86400, i = await M(m, f);
+    return { date: e, ...i };
+  }), _.handle("ignore:get", () => {
+    const { ignorePath: t } = v();
+    return d.existsSync(t) ? d.readFileSync(t, "utf8").split(/\r?\n/).map((e) => e.trim()).filter((e) => e.length > 0 && !e.startsWith("#")) : [];
+  }), _.handle("ignore:save", (t, e) => {
+    const { ignorePath: s } = v(), r = Array.from(
       new Set(
-        entries.map((e) => e.trim()).filter((e) => e.length > 0 && !e.startsWith("#"))
+        e.map((o) => o.trim()).filter((o) => o.length > 0 && !o.startsWith("#"))
       )
-    );
-    const tmpPath = `${ignorePath}.tmp`;
-    fs.writeFileSync(tmpPath, normalized.join("\r\n") + "\r\n", "utf8");
-    fs.renameSync(tmpPath, ignorePath);
-    return normalized;
-  });
-  createWindow();
-  startTracker();
+    ), n = `${s}.tmp`;
+    return d.writeFileSync(n, r.join(`\r
+`) + `\r
+`, "utf8"), d.renameSync(n, s), r;
+  }), R(), O();
 });
 export {
-  MAIN_DIST,
-  RENDERER_DIST,
-  VITE_DEV_SERVER_URL
+  G as MAIN_DIST,
+  C as RENDERER_DIST,
+  x as VITE_DEV_SERVER_URL
 };

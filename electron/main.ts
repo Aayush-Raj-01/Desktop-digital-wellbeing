@@ -1,4 +1,4 @@
-import { app, BrowserWindow ,ipcMain } from 'electron'
+import { app, BrowserWindow ,ipcMain,Menu , Tray , nativeImage } from 'electron'
 import { ChildProcessWithoutNullStreams ,execFile,spawn } from 'node:child_process'
 import fs from 'node:fs'
 import {promisify} from 'node:util'
@@ -30,6 +30,51 @@ let win: BrowserWindow | null
 
 let trackerProc: ChildProcessWithoutNullStreams | null = null
 let isQuitting = false
+
+
+let tray: Tray | null = null
+
+function createTray() {
+  const iconPath = path.join(process.env.VITE_PUBLIC!, 'icon.png')
+  const icon = fs.existsSync(iconPath)
+    ? nativeImage.createFromPath(iconPath)
+    : nativeImage.createEmpty()
+
+  tray = new Tray(icon)
+  tray.setToolTip('TraceTime — Running in background')
+
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Open TraceTime',
+      click: () => {
+        if (!win || win.isDestroyed()) {
+          createWindow()
+        } else {
+          win.show()
+          win.focus()
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit TraceTime',
+      click: () => {
+        isQuitting = true
+        app.quit()
+      },
+    },
+  ])
+
+  tray.setContextMenu(contextMenu)
+  tray.on('double-click', () => {
+    if (!win || win.isDestroyed()) {
+      createWindow()
+    } else {
+      win.show()
+      win.focus()
+    }
+  })
+}
 
 function getTrackPaths(){
   const trackDir = app.isPackaged ? path.join(process.resourcesPath,'track') : path.join(process.env.APP_ROOT!,'track')
@@ -141,6 +186,12 @@ function createWindow() {
     },
   })
   win.setMenu(null);
+  win.on('close',(e) => {
+    if(!isQuitting){
+      e.preventDefault()
+      win?.hide()
+    }
+  })
 
   // Test active push message to Renderer-process.
   win.webContents.on('did-finish-load', () => {
@@ -159,9 +210,8 @@ function createWindow() {
 // for applications and their menu bar to stay active until the user quits
 // explicitly with Cmd + Q.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (isQuitting) {
     app.quit()
-    win = null
   }
 })
 
@@ -173,16 +223,117 @@ app.on('activate', () => {
   }
 })
 
+let isStoppingTracker = false
+
 app.on('before-quit', async (e) => {
-  if (trackerProc && !isQuitting) {
+  isQuitting = true
+  if (trackerProc && !isStoppingTracker) {
     e.preventDefault()
-    isQuitting = true
+    isStoppingTracker = true
     await stopTracker()
     app.quit()
   }
 })
 
+interface DayAppRow {
+  id: number
+  app_name: string
+  app_key: string
+  start_time: number
+  end_time: number | null
+  is_active: number
+  process_count: number
+}
+
+function mergeIntervalsSeconds(intervals: Array<[number, number]>): number {
+  if (intervals.length === 0) return 0
+  intervals.sort((a, b) => a[0] - b[0])
+  let total = 0
+  let curStart = intervals[0][0]
+  let curEnd = intervals[0][1]
+  for (let i = 1; i < intervals.length; i++) {
+    const [s, e] = intervals[i]
+    if (s <= curEnd) {
+      curEnd = Math.max(curEnd, e)
+    } else {
+      total += curEnd - curStart
+      curStart = s
+      curEnd = e
+    }
+  }
+  total += curEnd - curStart
+  return total
+}
+
+async function computeDayStats(dayStartSec: number, dayEndSec: number) {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const rows = await runSqliteJson<DayAppRow>(`
+    SELECT id, app_name, app_key, start_time, end_time, is_active, process_count
+    FROM app_sessions
+    WHERE start_time < ${dayEndSec}
+      AND (is_active = 1 OR end_time > ${dayStartSec})
+    ORDER BY start_time DESC;
+  `)
+
+  const allIntervals: Array<[number, number]> = []
+  const appMap = new Map<
+    string,
+    {
+      app_key: string
+      app_name: string
+      session_count: number
+      is_active: number
+      intervals: Array<[number, number]>
+    }
+  >()
+
+  const sessions = rows.map((row) => {
+    const rawEnd = row.is_active ? nowSec : (row.end_time ?? row.start_time)
+    const clampedStart = Math.max(dayStartSec, row.start_time)
+    const clampedEnd = Math.min(dayEndSec, nowSec, rawEnd)
+    const dur = Math.max(0, clampedEnd - clampedStart)
+
+    if (dur > 0) {
+      allIntervals.push([clampedStart, clampedEnd])
+    }
+
+    const existing = appMap.get(row.app_key)
+    if (existing) {
+      existing.session_count += 1
+      if (row.is_active) existing.is_active = 1
+      if (dur > 0) existing.intervals.push([clampedStart, clampedEnd])
+    } else {
+      appMap.set(row.app_key, {
+        app_key: row.app_key,
+        app_name: row.app_name,
+        session_count: 1,
+        is_active: row.is_active ? 1 : 0,
+        intervals: dur > 0 ? [[clampedStart, clampedEnd]] : [],
+      })
+    }
+
+    return {
+      ...row,
+      duration: dur,
+    }
+  })
+
+  const totalOpenSeconds = mergeIntervalsSeconds(allIntervals)
+  const appTotals = Array.from(appMap.values())
+    .map((entry) => ({
+      app_key: entry.app_key,
+      app_name: entry.app_name,
+      session_count: entry.session_count,
+      total_duration: mergeIntervalsSeconds(entry.intervals),
+      is_active: entry.is_active,
+    }))
+    .sort((a, b) => b.total_duration - a.total_duration)
+
+  return { totalOpenSeconds, appTotals, sessions }
+}
+
 app.whenReady().then(() => {
+  createTray()
   ipcMain.handle('tracker:start', () => startTracker())
   ipcMain.handle('tracker:stop', () => stopTracker())
   ipcMain.handle('tracker:status', () => ({
@@ -194,46 +345,53 @@ app.whenReady().then(() => {
     const startOfDay = new Date()
     startOfDay.setHours(0, 0, 0, 0)
     const todayStartSec = Math.floor(startOfDay.getTime() / 1000)
+    const todayEndSec = todayStartSec + 86400
 
-    const [activeApps, appTotals, recentSessions, firstOpenRows] = await Promise.all([
+    const [activeApps, todayStats, recentSessions, todayIntervals] = await Promise.all([
       runSqliteJson(`
         SELECT id, app_name, app_key, start_time, process_count
         FROM app_sessions
         WHERE is_active = 1
         ORDER BY start_time DESC;
       `),
-      runSqliteJson(`
-        SELECT
-          app_key,
-          MAX(app_name) AS app_name,
-          COUNT(*) AS session_count,
-          SUM(
-            CASE
-              WHEN is_active = 1 THEN MAX(0, CAST(strftime('%s','now') AS INTEGER) - start_time)
-              ELSE COALESCE(duration, 0)
-            END
-          ) AS total_duration,
-          MAX(is_active) AS is_active
-        FROM app_sessions
-        GROUP BY app_key
-        ORDER BY total_duration DESC
-        LIMIT 25;
-      `),
+      computeDayStats(todayStartSec, todayEndSec),
       runSqliteJson(`
         SELECT id, app_name, app_key, start_time, end_time, duration, is_active, process_count
         FROM app_sessions
         ORDER BY start_time DESC
         LIMIT 50;
       `),
-      runSqliteJson<{ first_open_today: number | null }>(`
-        SELECT MIN(start_time) AS first_open_today
+      runSqliteJson<{ start_time: number; end_time: number | null; is_active: number }>(`
+        SELECT start_time, end_time, is_active
         FROM app_sessions
-        WHERE start_time >= ${todayStartSec};
+        WHERE start_time < ${todayEndSec}
+          AND (is_active = 1 OR end_time > ${todayStartSec});
       `),
     ])
 
-    const firstOpenToday = firstOpenRows[0]?.first_open_today ?? null
-    return { activeApps, appTotals, recentSessions, firstOpenToday }
+    return {
+      activeApps,
+      appTotals: todayStats.appTotals.slice(0, 25),
+      recentSessions,
+      todayStartSec,
+      todayIntervals,
+    }
+  })
+
+  ipcMain.handle('db:get-day-data', async (_event, dateStr: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr)
+    if (!match) {
+      return { date: dateStr, totalOpenSeconds: 0, appTotals: [], sessions: [] }
+    }
+    const year = Number(match[1])
+    const month = Number(match[2]) - 1
+    const day = Number(match[3])
+    const dayStart = new Date(year, month, day, 0, 0, 0, 0)
+    const dayStartSec = Math.floor(dayStart.getTime() / 1000)
+    const dayEndSec = dayStartSec + 86400
+
+    const stats = await computeDayStats(dayStartSec, dayEndSec)
+    return { date: dateStr, ...stats }
   })
 
   ipcMain.handle('ignore:get', () => {
@@ -260,7 +418,7 @@ app.whenReady().then(() => {
     fs.renameSync(tmpPath, ignorePath)
     return normalized
   })
-
+  
   createWindow()
   startTracker()
 })
