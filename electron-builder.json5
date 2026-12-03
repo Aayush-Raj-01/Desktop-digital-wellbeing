@@ -11,6 +11,17 @@
     "dist",
     "dist-electron"
   ],
+  "extraResources": [
+    {
+      "from": "track",
+      "to": ".",
+      "filter": [
+        "tracker.exe",
+        "sqlite3.exe",
+        "ignored_processes.txt"
+      ]
+    }
+  ],
   "mac": {
     "target": [
       "dmg"

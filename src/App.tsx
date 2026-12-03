@@ -432,7 +432,7 @@ function App() {
       <header className="topbar">
         <div className="brand">
           <img
-            src="/icon.png"
+            src="./icon.png"
             alt="TraceTime logo"
             width={34}
             height={34}

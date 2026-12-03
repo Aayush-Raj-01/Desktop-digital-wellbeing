@@ -112,14 +112,30 @@ function createTray() {
   }, 10000)
 }
 
-function getTrackPaths(){
-  const trackDir = app.isPackaged ? path.join(process.resourcesPath,'track') : path.join(process.env.APP_ROOT!,'track')
-  
-  return{
-    trackerExe: path.join(trackDir,'tracker.exe'),
-    dbPath: path.join(trackDir,'tracetime.db'),
-    ignorePath: path.join(trackDir,'ignored_processes.txt'),
-    logPath: path.join(trackDir,'tracker.log'),
+function getTrackPaths() {
+  if (app.isPackaged) {
+    const userDataDir = app.getPath('userData')
+    const defaultIgnore = path.join(process.resourcesPath, 'ignored_processes.txt')
+    const userIgnore = path.join(userDataDir, 'ignored_processes.txt')
+    if (!fs.existsSync(userIgnore) && fs.existsSync(defaultIgnore)) {
+      fs.copyFileSync(defaultIgnore, userIgnore)
+    }
+
+    return {
+      trackerExe: path.join(process.resourcesPath, 'tracker.exe'),
+      sqliteExe: path.join(process.resourcesPath, 'sqlite3.exe'),
+      dbPath: path.join(userDataDir, 'tracetime.db'),
+      ignorePath: userIgnore,
+      logPath: path.join(userDataDir, 'tracker.log'),
+    }
+  }
+
+  const trackDir = path.join(process.env.APP_ROOT!, 'track')
+  return {
+    trackerExe: path.join(trackDir, 'tracker.exe'),
+    dbPath: path.join(trackDir, 'tracetime.db'),
+    ignorePath: path.join(trackDir, 'ignored_processes.txt'),
+    logPath: path.join(trackDir, 'tracker.log'),
     sqliteExe: path.join(trackDir, 'sqlite3.exe'),
   }
 }
@@ -200,17 +216,36 @@ function stopTracker(): Promise<void> {
 async function runSqliteJson<T>(sql: string): Promise<T[]> {
   const { sqliteExe, dbPath } = getTrackPaths()
   if (!fs.existsSync(dbPath) || !fs.existsSync(sqliteExe)) return []
-  try {
-    const { stdout } = await execFileAsync(
-      sqliteExe,
-      ['-readonly', '-json', dbPath, sql],
-      { windowsHide: true, timeout: 5000 },
-    )
-    const trimmed = stdout.trim()
-    return trimmed ? (JSON.parse(trimmed) as T[]) : []
-  } catch {
-    return []
+
+  const args = [
+    '-cmd',
+    '.timeout 3000',
+    '-cmd',
+    'PRAGMA query_only = ON;',
+    '-json',
+    dbPath,
+    sql,
+  ]
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { stdout } = await execFileAsync(sqliteExe, args, {
+        windowsHide: true,
+        timeout: 5000,
+      })
+      const trimmed = stdout.trim()
+      return trimmed ? (JSON.parse(trimmed) as T[]) : []
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (msg.includes('no such table')) return []
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 120))
+        continue
+      }
+      throw err
+    }
   }
+  return []
 }
 
 
@@ -469,40 +504,58 @@ app.whenReady().then(() => {
     pid: trackerProc?.pid ?? null,
   }))
 
+  let lastGoodDashboard: unknown = null
+
   ipcMain.handle('db:get-dashboard', async () => {
     const startOfDay = new Date()
     startOfDay.setHours(0, 0, 0, 0)
     const todayStartSec = Math.floor(startOfDay.getTime() / 1000)
     const todayEndSec = todayStartSec + 86400
 
-    const [activeApps, todayStats, recentSessions, todayIntervals] = await Promise.all([
-      runSqliteJson(`
+    try {
+      const activeApps = await runSqliteJson(`
         SELECT id, app_name, app_key, start_time, process_count
         FROM app_sessions
         WHERE is_active = 1
         ORDER BY start_time DESC;
-      `),
-      computeDayStats(todayStartSec, todayEndSec),
-      runSqliteJson(`
+      `)
+      const todayStats = await computeDayStats(todayStartSec, todayEndSec)
+      const recentSessions = await runSqliteJson(`
         SELECT id, app_name, app_key, start_time, end_time, duration, is_active, process_count
         FROM app_sessions
         ORDER BY start_time DESC
         LIMIT 50;
-      `),
-      runSqliteJson<{ start_time: number; end_time: number | null; is_active: number }>(`
+      `)
+      const todayIntervals = await runSqliteJson<{
+        start_time: number
+        end_time: number | null
+        is_active: number
+      }>(`
         SELECT start_time, end_time, is_active
         FROM app_sessions
         WHERE start_time < ${todayEndSec}
           AND (is_active = 1 OR end_time > ${todayStartSec});
-      `),
-    ])
+      `)
 
-    return {
-      activeApps,
-      appTotals: todayStats.appTotals.slice(0, 25),
-      recentSessions,
-      todayStartSec,
-      todayIntervals,
+      const result = {
+        activeApps,
+        appTotals: todayStats.appTotals.slice(0, 25),
+        recentSessions,
+        todayStartSec,
+        todayIntervals,
+      }
+      lastGoodDashboard = result
+      return result
+    } catch (err) {
+      console.error('[db:get-dashboard]', err)
+      if (lastGoodDashboard) return lastGoodDashboard
+      return {
+        activeApps: [],
+        appTotals: [],
+        recentSessions: [],
+        todayStartSec,
+        todayIntervals: [],
+      }
     }
   })
 
@@ -626,6 +679,8 @@ app.whenReady().then(() => {
     return { weekly, monthly }
   })
 
+  let lastGoodChromeTabs: unknown = null
+
   ipcMain.handle('db:get-chrome-tabs', async () => {
     const startOfDay = new Date()
     startOfDay.setHours(0, 0, 0, 0)
@@ -633,7 +688,7 @@ app.whenReady().then(() => {
     const todayEndSec = todayStartSec + 86400
     const nowSec = Math.floor(Date.now() / 1000)
 
-    const rows = await runSqliteJson<{
+    let rows: Array<{
       id: number
       hwnd: number
       title: string
@@ -641,13 +696,20 @@ app.whenReady().then(() => {
       start_time: number
       end_time: number | null
       is_active: number
-    }>(`
-      SELECT id, hwnd, title, is_focused, start_time, end_time, is_active
-      FROM chrome_tabs
-      WHERE start_time < ${todayEndSec}
-        AND (is_active = 1 OR end_time > ${todayStartSec})
-      ORDER BY start_time DESC;
-    `)
+    }> = []
+    try {
+      rows = await runSqliteJson(`
+        SELECT id, hwnd, title, is_focused, start_time, end_time, is_active
+        FROM chrome_tabs
+        WHERE start_time < ${todayEndSec}
+          AND (is_active = 1 OR end_time > ${todayStartSec})
+        ORDER BY start_time DESC;
+      `)
+    } catch (err) {
+      console.error('[db:get-chrome-tabs]', err)
+      if (lastGoodChromeTabs) return lastGoodChromeTabs
+      return { activeTabs: [], tabTotals: [], recentTabs: [], todayStartSec }
+    }
 
     const activeTabs: Array<{
       id: number
@@ -709,7 +771,9 @@ app.whenReady().then(() => {
       }))
       .sort((a, b) => b.total_duration - a.total_duration)
 
-    return { activeTabs, tabTotals, recentTabs, todayStartSec }
+    const result = { activeTabs, tabTotals, recentTabs, todayStartSec }
+    lastGoodChromeTabs = result
+    return result
   })
 
   ipcMain.handle('ignore:get', () => {
