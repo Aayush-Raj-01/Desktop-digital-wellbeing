@@ -27,8 +27,12 @@ contextBridge.exposeInMainWorld('traceTime', {
   getStatus: () => ipcRenderer.invoke('tracker:status'),
   startTracker: () => ipcRenderer.invoke('tracker:start'),
   stopTracker: () => ipcRenderer.invoke('tracker:stop'),
+  getAutoStart: () => ipcRenderer.invoke('app:get-autostart'),
+  setAutoStart: (enabled: boolean) => ipcRenderer.invoke('app:set-autostart', enabled),
   getDashboard: () => ipcRenderer.invoke('db:get-dashboard'),
   getDayData: (dateStr: string) => ipcRenderer.invoke('db:get-day-data', dateStr),
+  getHistoryTrends: () => ipcRenderer.invoke('db:get-history-trends'),
+  getChromeTabs: () => ipcRenderer.invoke('db:get-chrome-tabs'),
   getIgnoredProcesses: () => ipcRenderer.invoke('ignore:get'),
   saveIgnoredProcesses: (entries: string[]) => ipcRenderer.invoke('ignore:save', entries),
   onTrackerEvent: (callback: (event: Record<string, unknown>) => void) => {

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Play, RefreshCw, Square, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
+  ComposedChart,
+  Label,
+  Line,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -13,9 +16,24 @@ import {
   YAxis,
 } from 'recharts'
 import './App.css'
-import type { DashboardData, DayData, TodayInterval } from './vite-env.d'
+import MagicBento, { type MagicBentoCardItem } from './MagicBento'
+import { StartupLoader } from './components/StartupLoader'
+import {
+  Activity01Icon,
+  Clock01Icon,
+  Globe02Icon,
+  Layers01Icon,
+  Shield01Icon,
+} from '@hugeicons/core-free-icons'
+import type {
+  ChromeTabsData,
+  DashboardData,
+  DayData,
+  HistoryTrendsData,
+  TodayInterval,
+} from './vite-env.d'
 
-type TabId = 'overview' | 'breakdown' | 'history' | 'sessions' | 'ignored'
+type TabId = 'overview' | 'breakdown' | 'chrome' | 'history' | 'sessions' | 'ignored'
 
 const PIE_COLORS = [
   '#2563eb',
@@ -116,6 +134,13 @@ const EMPTY_DASHBOARD: DashboardData = {
   todayIntervals: [],
 }
 
+const EMPTY_CHROME_TABS: ChromeTabsData = {
+  activeTabs: [],
+  tabTotals: [],
+  recentTabs: [],
+  todayStartSec: 0,
+}
+
 function App() {
   const [tab, setTab] = useState<TabId>('overview')
   const [status, setStatus] = useState<{ running: boolean; pid: number | null }>({
@@ -123,6 +148,7 @@ function App() {
     pid: null,
   })
   const [dashboard, setDashboard] = useState<DashboardData>(EMPTY_DASHBOARD)
+  const [chromeTabs, setChromeTabs] = useState<ChromeTabsData>(EMPTY_CHROME_TABS)
   const [selectedDate, setSelectedDate] = useState<string>(() =>
     getYesterdayDateStr(),
   )
@@ -132,30 +158,48 @@ function App() {
     appTotals: [],
     sessions: [],
   })
+  const [historyTrends, setHistoryTrends] = useState<HistoryTrendsData>({
+    weekly: [],
+    monthly: [],
+  })
   const [ignored, setIgnored] = useState<string[]>([])
   const [newIgnore, setNewIgnore] = useState('')
   const [search, setSearch] = useState('')
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
   const [busy, setBusy] = useState(false)
+  const [autoStart, setAutoStart] = useState(false)
+  const [initialLoading, setInitialLoading] = useState(true)
 
   const refreshAll = useCallback(async () => {
-    const [nextStatus, nextDash, nextIgnore] = await Promise.all([
-      window.traceTime.getStatus(),
-      window.traceTime.getDashboard(),
-      window.traceTime.getIgnoredProcesses(),
-    ])
+    const [nextStatus, nextDash, nextIgnore, nextAutoStart, nextChrome] =
+      await Promise.all([
+        window.traceTime.getStatus(),
+        window.traceTime.getDashboard(),
+        window.traceTime.getIgnoredProcesses(),
+        window.traceTime.getAutoStart(),
+        window.traceTime.getChromeTabs(),
+      ])
     setStatus(nextStatus)
     setDashboard(nextDash)
     setIgnored(nextIgnore)
+    setAutoStart(nextAutoStart)
+    setChromeTabs(nextChrome)
   }, [])
 
   const loadSelectedDay = useCallback(async (dateStr: string) => {
-    const data = await window.traceTime.getDayData(dateStr)
+    const [data, trends] = await Promise.all([
+      window.traceTime.getDayData(dateStr),
+      window.traceTime.getHistoryTrends(),
+    ])
     setDayData(data)
+    setHistoryTrends(trends)
   }, [])
 
   useEffect(() => {
-    void refreshAll()
+    let mounted = true
+    void refreshAll().finally(() => {
+      if (mounted) setInitialLoading(false)
+    })
 
     const unsubEvent = window.traceTime.onTrackerEvent((evt) => {
       if (
@@ -163,6 +207,7 @@ function App() {
         evt.type === 'stopped' ||
         evt.type === 'session_started' ||
         evt.type === 'session_closed' ||
+        evt.type === 'chrome_tab_changed' ||
         evt.type === 'config_reloaded'
       ) {
         void refreshAll()
@@ -176,6 +221,7 @@ function App() {
 
     const pollTimer = setInterval(() => {
       void window.traceTime.getDashboard().then(setDashboard)
+      void window.traceTime.getChromeTabs().then(setChromeTabs)
     }, 5000)
 
     const tickTimer = setInterval(() => {
@@ -183,6 +229,7 @@ function App() {
     }, 1000)
 
     return () => {
+      mounted = false
       unsubEvent()
       unsubStatus()
       clearInterval(pollTimer)
@@ -209,9 +256,12 @@ function App() {
   }, [dashboard.activeApps])
 
   const chartData = useMemo(() => {
-    return dashboard.appTotals.slice(0, 8).map((app) => ({
+    return dashboard.appTotals.slice(0, 16).map((app) => ({
       name: app.app_name.replace(/\.exe$/i, ''),
       minutes: Number((app.total_duration / 60).toFixed(1)),
+      avgSessionMinutes: Number(
+        (app.total_duration / Math.max(1, app.session_count) / 60).toFixed(1),
+      ),
       totalSeconds: app.total_duration,
     }))
   }, [dashboard.appTotals])
@@ -258,7 +308,7 @@ function App() {
   }, [dashboard.appTotals])
 
   const historyChartData = useMemo(() => {
-    return dayData.appTotals.slice(0, 8).map((app) => ({
+    return dayData.appTotals.slice(0, 16).map((app) => ({
       name: app.app_name.replace(/\.exe$/i, ''),
       minutes: Number((app.total_duration / 60).toFixed(1)),
       totalSeconds: app.total_duration,
@@ -312,145 +362,325 @@ function App() {
 
   const todayDateStr = toLocalDateInputValue(new Date())
 
+  const bentoCards = useMemo<MagicBentoCardItem[]>(() => {
+    const topApp = dashboard.appTotals[0]
+    const topShare =
+      pieBreakdown.totalSec > 0 && topApp
+        ? `${Math.round((topApp.total_duration / pieBreakdown.totalSec) * 100)}%`
+        : '—'
+    return [
+      {
+        id: 'today-open',
+        label: 'Total Time Opened Today',
+        value: formatDuration(activeTimeSeconds),
+        description: `${dashboard.activeApps.length} active apps right now`,
+        icon: Clock01Icon,
+        colSpan: 2,
+      },
+      {
+        id: 'top-app',
+        label: 'Top App Today',
+        value: topApp ? topApp.app_name.replace(/\.exe$/i, '') : '—',
+        description: topApp
+          ? `${formatDuration(topApp.total_duration)} (${topShare})`
+          : 'No usage recorded today yet',
+        icon: Activity01Icon,
+      },
+      {
+        id: 'procs',
+        label: 'Tracked Processes',
+        value: String(activeProcessCount),
+        description: `${dashboard.activeApps.length} grouped applications`,
+        icon: Layers01Icon,
+      },
+      {
+        id: 'chrome',
+        label: 'Chrome Tabs Open',
+        value: String(chromeTabs.activeTabs.length),
+        description:
+          chromeTabs.activeTabs[0]?.title ?? 'Click to view Chrome tabs',
+        icon: Globe02Icon,
+        colSpan: 2,
+        onClick: () => setTab('chrome'),
+      },
+      {
+        id: 'ignored',
+        label: 'Ignored Processes',
+        value: String(ignored.length),
+        description: 'Manage excluded background processes',
+        icon: Shield01Icon,
+        colSpan: 2,
+        onClick: () => setTab('ignored'),
+      },
+    ]
+  }, [
+    activeProcessCount,
+    activeTimeSeconds,
+    chromeTabs.activeTabs,
+    dashboard.activeApps.length,
+    dashboard.appTotals,
+    ignored.length,
+    pieBreakdown.totalSec,
+  ])
+
+  if (initialLoading) {
+    return <StartupLoader />
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <h1>TraceTime</h1>
-          <span
-            className={`status-text ${status.running ? 'running' : 'stopped'}`}
-          >
-            {status.running ? `Running (PID ${status.pid ?? '—'})` : 'Stopped'}
-          </span>
+          <img
+            src="/icon.png"
+            alt="TraceTime logo"
+            width={34}
+            height={34}
+            style={{ borderRadius: 8 }}
+          />
+          <div className="brand-text">
+            <h1>TraceTime</h1>
+            <span className="brand-sub">App &amp; screen time tracker</span>
+          </div>
         </div>
 
         <div className="controls">
-          <button
-            className="btn"
-            onClick={() => {
-              void refreshAll()
-              if (tab === 'history') void loadSelectedDay(selectedDate)
-            }}
+          <div
+            className="boot-rocker-wrap"
+            title="Launch TraceTime hidden in tray on Windows startup"
           >
-            <RefreshCw size={14} />
-            Refresh
-          </button>
+            <span className="boot-rocker-caption">
+              Start on boot: <strong>{autoStart ? 'Yes' : 'No'}</strong>
+            </span>
+            {/* From Uiverse.io by m1her - https://uiverse.io/m1her/odd-fireant-56 */}
+            <div className="boot-rocker-slot">
+              <div className="boot-rocker">
+                <div className="boot-rocker-inner">
+                  <span className="boot-rocker-o">NO</span>
+                  <label htmlFor="boot-rocker-switch" className="boot-rocker-label">
+                    <input
+                      type="checkbox"
+                      id="boot-rocker-switch"
+                      className="boot-rocker-input"
+                      checked={autoStart}
+                      onChange={(e) => {
+                        void window.traceTime
+                          .setAutoStart(e.target.checked)
+                          .then(setAutoStart)
+                      }}
+                    />
+                    <div className="boot-rocker-face">
+                      <div className="boot-rocker-top">
+                        <div className="boot-rocker-top-inner" />
+                      </div>
+                      <div className="boot-rocker-left" />
+                      <div className="boot-rocker-right" />
+                    </div>
+                  </label>
+                  <span className="boot-rocker-i">YES</span>
+                </div>
+              </div>
+            </div>
+          </div>
 
-          <button
-            className={`btn ${status.running ? 'btn-danger' : 'btn-primary'}`}
-            disabled={busy}
-            onClick={() => void handleToggleTracker()}
-          >
-            {status.running ? (
-              <>
-                <Square size={13} />
-                Stop
-              </>
-            ) : (
-              <>
-                <Play size={13} />
-                Start
-              </>
-            )}
-          </button>
+          {/* From Uiverse.io by dopekid_9309 - https://uiverse.io/dopekid_9309/tiny-dog-80 */}
+          <div className="tt-comic-btn-container">
+            <button
+              className="tt-comic-btn"
+              disabled={busy}
+              onClick={() => void handleToggleTracker()}
+            >
+              <div className="tt-comic-inner">
+                <span className="tt-comic-text">
+                  {status.running ? 'STOP' : 'START'}
+                </span>
+                <div className="tt-comic-halftone" />
+                <div className="tt-comic-splatter" />
+              </div>
+              <div className="tt-comic-shadow" />
+              <div className="tt-comic-frame" />
+            </button>
+          </div>
         </div>
       </header>
 
-      <section className="summary-strip">
-        <div className="summary-item">
-          <div className="summary-label">Total Time Opened Today</div>
-          <div className="summary-value">{formatDuration(activeTimeSeconds)}</div>
-        </div>
-        <div className="summary-item">
-          <div className="summary-label">Active Applications</div>
-          <div className="summary-value">{dashboard.activeApps.length}</div>
-        </div>
-        <div className="summary-item">
-          <div className="summary-label">Tracked Processes</div>
-          <div className="summary-value">{activeProcessCount}</div>
-        </div>
-      </section>
+      {/* From Uiverse.io by uiverse-astronaut */}
+      <nav className="cir-tabs-wrap" aria-label="Primary navigation">
+        <div className="cir-tabs">
+          <input
+            className="cir-tabs__r"
+            type="radio"
+            name="cir-nav-tab"
+            id="cir-tab-overview"
+            checked={tab === 'overview'}
+            onChange={() => setTab('overview')}
+          />
+          <label className="cir-tabs__t" htmlFor="cir-tab-overview">
+            Overview
+          </label>
 
-      <nav className="tabs">
-        <button
-          className={`tab-btn ${tab === 'overview' ? 'active' : ''}`}
-          onClick={() => setTab('overview')}
-        >
-          Overview
-        </button>
-        <button
-          className={`tab-btn ${tab === 'breakdown' ? 'active' : ''}`}
-          onClick={() => setTab('breakdown')}
-        >
-          Usage Pie
-        </button>
-        <button
-          className={`tab-btn ${tab === 'history' ? 'active' : ''}`}
-          onClick={() => setTab('history')}
-        >
-          Previous Days
-        </button>
-        <button
-          className={`tab-btn ${tab === 'sessions' ? 'active' : ''}`}
-          onClick={() => setTab('sessions')}
-        >
-          Sessions ({dashboard.recentSessions.length})
-        </button>
-        <button
-          className={`tab-btn ${tab === 'ignored' ? 'active' : ''}`}
-          onClick={() => setTab('ignored')}
-        >
-          Ignored ({ignored.length})
-        </button>
+          <input
+            className="cir-tabs__r"
+            type="radio"
+            name="cir-nav-tab"
+            id="cir-tab-breakdown"
+            checked={tab === 'breakdown'}
+            onChange={() => setTab('breakdown')}
+          />
+          <label className="cir-tabs__t" htmlFor="cir-tab-breakdown">
+            Usage Pie
+          </label>
+
+          <input
+            className="cir-tabs__r"
+            type="radio"
+            name="cir-nav-tab"
+            id="cir-tab-chrome"
+            checked={tab === 'chrome'}
+            onChange={() => setTab('chrome')}
+          />
+          <label className="cir-tabs__t" htmlFor="cir-tab-chrome">
+            Chrome Tabs ({chromeTabs.activeTabs.length})
+          </label>
+
+          <input
+            className="cir-tabs__r"
+            type="radio"
+            name="cir-nav-tab"
+            id="cir-tab-history"
+            checked={tab === 'history'}
+            onChange={() => setTab('history')}
+          />
+          <label className="cir-tabs__t" htmlFor="cir-tab-history">
+            Previous Days
+          </label>
+
+          <input
+            className="cir-tabs__r"
+            type="radio"
+            name="cir-nav-tab"
+            id="cir-tab-sessions"
+            checked={tab === 'sessions'}
+            onChange={() => setTab('sessions')}
+          />
+          <label className="cir-tabs__t" htmlFor="cir-tab-sessions">
+            Sessions ({dashboard.recentSessions.length})
+          </label>
+
+          <input
+            className="cir-tabs__r"
+            type="radio"
+            name="cir-nav-tab"
+            id="cir-tab-ignored"
+            checked={tab === 'ignored'}
+            onChange={() => setTab('ignored')}
+          />
+          <label className="cir-tabs__t" htmlFor="cir-tab-ignored">
+            Ignored ({ignored.length})
+          </label>
+        </div>
       </nav>
 
       {tab === 'overview' && (
         <>
+          <MagicBento
+            cards={bentoCards}
+            columns={4}
+            rowHeight={200}
+            gap={12}
+            radius={20}
+            enableBorderGlow
+            enableSpotlight
+            spotlightRadius={300}
+            clickEffect
+            enableStars={false}
+            particleCount={24}
+            enableTilt={false}
+            enableMagnetism={false}
+            textAutoHide
+            intro
+          />
           <div className="two-col">
             <section className="panel">
               <div className="panel-header">
                 <h2>Total Time by App (Today)</h2>
-                <span className="subtle">Minutes</span>
+                <span className="subtle">Total vs Avg / Session</span>
               </div>
               {chartData.length === 0 ? (
                 <div className="empty-state">No usage data recorded yet.</div>
               ) : (
-                <div style={{ width: '100%', height: 280 }}>
+                <div style={{ width: '100%', height: 330 }}>
                   <ResponsiveContainer>
-                    <BarChart
+                    <ComposedChart
                       data={chartData}
-                      layout="vertical"
-                      margin={{ top: 4, right: 20, left: 10, bottom: 4 }}
+                      margin={{ left: 6, right: 12, top: 12, bottom: 16 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" stroke="#f4f4f5" />
-                      <XAxis type="number" stroke="#71717a" fontSize={12} />
-                      <YAxis
-                        type="category"
+                      <CartesianGrid vertical={false} stroke="#f4f4f5" />
+                      <XAxis
                         dataKey="name"
-                        width={110}
-                        stroke="#52525b"
-                        fontSize={12}
+                        axisLine={false}
+                        tickLine={false}
+                        tickMargin={6}
+                        height={72}
+                        stroke="#71717a"
+                        fontSize={11}
+                        interval={0}
+                        angle={-40}
+                        textAnchor="end"
+                        tickFormatter={(value) => {
+                          const s = String(value)
+                          return s.length > 13 ? `${s.slice(0, 12)}…` : s
+                        }}
                       />
+                      <YAxis
+                        axisLine={false}
+                        tickLine={false}
+                        stroke="#71717a"
+                        fontSize={11}
+                      >
+                        <Label
+                          value="Minutes"
+                          angle={-90}
+                          position="insideLeft"
+                          style={{ textAnchor: 'middle' }}
+                          fill="#71717a"
+                          fontSize={11}
+                        />
+                      </YAxis>
                       <Tooltip
-                        formatter={(_value, _name, item) => [
-                          formatDuration(
-                            Number(
-                              (item?.payload as { totalSeconds?: number })
-                                ?.totalSeconds ?? 0,
-                            ),
-                          ),
-                          'Total Time',
+                        formatter={(value, name) => [
+                          formatDuration(Number(value ?? 0) * 60),
+                          String(name),
                         ]}
                         contentStyle={{
                           background: '#ffffff',
                           border: '1px solid #d4d4d8',
-                          borderRadius: 5,
+                          borderRadius: 6,
                           color: '#18181b',
                           fontSize: 12,
                         }}
                       />
-                      <Bar dataKey="minutes" fill="#2563eb" radius={[0, 4, 4, 0]} />
-                    </BarChart>
+                      <Bar
+                        isAnimationActive={false}
+                        name="Total Time"
+                        dataKey="minutes"
+                        fill="#2563eb"
+                        maxBarSize={14}
+                        radius={[4, 4, 0, 0]}
+                      />
+                      <Line
+                        isAnimationActive={false}
+                        name="Avg / Session"
+                        dataKey="avgSessionMinutes"
+                        type="monotone"
+                        stroke="#60a5fa"
+                        strokeWidth={2}
+                        strokeDasharray="0.1 8"
+                        strokeLinecap="round"
+                        activeDot={false}
+                        dot={false}
+                      />
+                    </ComposedChart>
                   </ResponsiveContainer>
                 </div>
               )}
@@ -634,8 +864,333 @@ function App() {
         </div>
       )}
 
+      {tab === 'chrome' && (
+        <>
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Open Chrome Tabs Now</h2>
+              <span className="subtle">
+                Tracks active tab per open Chrome window
+              </span>
+            </div>
+            {chromeTabs.activeTabs.length === 0 ? (
+              <div className="empty-state">
+                No open Chrome windows detected right now.
+              </div>
+            ) : (
+              <div className="active-list">
+                {chromeTabs.activeTabs.map((ct) => (
+                  <div className="active-row" key={ct.id}>
+                    <div>
+                      <div className="app-name">{ct.title}</div>
+                      <div className="app-meta">
+                        Opened {formatTime(ct.start_time)}
+                      </div>
+                    </div>
+                    <span className="duration-mono">
+                      {formatDuration(
+                        Math.max(
+                          0,
+                          nowSec -
+                            Math.max(chromeTabs.todayStartSec, ct.start_time),
+                        ),
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Chrome Tabs Today (By Total Time)</h2>
+              <span className="subtle">{chromeTabs.tabTotals.length} tabs</span>
+            </div>
+            {chromeTabs.tabTotals.length === 0 ? (
+              <div className="empty-state">No Chrome tab usage recorded today yet.</div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Tab Title</th>
+                      <th>Status</th>
+                      <th>Switches</th>
+                      <th>Total Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {chromeTabs.tabTotals.map((row) => (
+                      <tr key={row.title}>
+                        <td>{row.title}</td>
+                        <td>
+                          <span
+                            className={`state-tag ${row.is_active ? 'live' : 'idle'}`}
+                          >
+                            {row.is_active ? 'Open' : 'Closed'}
+                          </span>
+                        </td>
+                        <td>{row.visits}</td>
+                        <td>{formatDuration(row.total_duration)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Recent Tab Switches (Today)</h2>
+            </div>
+            {chromeTabs.recentTabs.length === 0 ? (
+              <div className="empty-state">No tab switches recorded today yet.</div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Tab Title</th>
+                      <th>Status</th>
+                      <th>Started</th>
+                      <th>Ended</th>
+                      <th>Duration</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {chromeTabs.recentTabs.map((t) => (
+                      <tr key={t.id}>
+                        <td>{t.title}</td>
+                        <td>
+                          <span
+                            className={`state-tag ${t.is_active ? 'live' : 'idle'}`}
+                          >
+                            {t.is_active ? 'Open' : 'Closed'}
+                          </span>
+                        </td>
+                        <td>{formatTime(t.start_time)}</td>
+                        <td>{formatTime(t.end_time)}</td>
+                        <td>
+                          {formatDuration(
+                            t.is_active
+                              ? Math.max(
+                                  0,
+                                  nowSec -
+                                    Math.max(
+                                      chromeTabs.todayStartSec,
+                                      t.start_time,
+                                    ),
+                                )
+                              : t.duration,
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
       {tab === 'history' && (
         <>
+          <div className="two-col">
+            <section className="panel">
+              <div className="panel-header">
+                <h2>Week-wise Usage (Last 12 Weeks)</h2>
+                <span className="subtle">Total vs Daily Avg</span>
+              </div>
+              <div style={{ width: '100%', height: 250 }}>
+                <ResponsiveContainer>
+                  <ComposedChart
+                    data={historyTrends.weekly}
+                    margin={{ left: 6, right: 8, top: 12, bottom: 20 }}
+                  >
+                    <CartesianGrid vertical={false} stroke="#f4f4f5" />
+                    <XAxis
+                      dataKey="date"
+                      axisLine={false}
+                      tickLine={false}
+                      tickMargin={8}
+                      stroke="#71717a"
+                      fontSize={11}
+                      tickFormatter={(value) => {
+                        const d = new Date(`${String(value)}T00:00:00`)
+                        return d.toLocaleDateString(undefined, {
+                          month: 'short',
+                          day: 'numeric',
+                        })
+                      }}
+                    >
+                      <Label
+                        value="Week"
+                        position="bottom"
+                        offset={4}
+                        fill="#71717a"
+                        fontSize={11}
+                      />
+                    </XAxis>
+                    <YAxis
+                      axisLine={false}
+                      tickLine={false}
+                      stroke="#71717a"
+                      fontSize={11}
+                    >
+                      <Label
+                        value="Minutes"
+                        angle={-90}
+                        position="insideLeft"
+                        style={{ textAnchor: 'middle' }}
+                        fill="#71717a"
+                        fontSize={11}
+                      />
+                    </YAxis>
+                    <Tooltip
+                      formatter={(value, name) => [
+                        formatDuration(Number(value ?? 0) * 60),
+                        String(name),
+                      ]}
+                      labelFormatter={(value) => {
+                        const date = new Date(`${String(value)}T00:00:00`)
+                        const endDate = new Date(date)
+                        endDate.setDate(date.getDate() + 6)
+                        if (date.getMonth() === endDate.getMonth()) {
+                          return `${date.toLocaleDateString(undefined, { month: 'long' })} ${date.getDate()}–${endDate.getDate()}, ${endDate.getFullYear()}`
+                        }
+                        return `${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${endDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
+                      }}
+                      contentStyle={{
+                        background: '#ffffff',
+                        border: '1px solid #d4d4d8',
+                        borderRadius: 6,
+                        color: '#18181b',
+                        fontSize: 12,
+                      }}
+                    />
+                    <Bar
+                      isAnimationActive={false}
+                      name="Week Total"
+                      dataKey="totalMinutes"
+                      fill="#2563eb"
+                      maxBarSize={14}
+                      radius={[4, 4, 0, 0]}
+                    />
+                    <Line
+                      isAnimationActive={false}
+                      name="Daily Avg"
+                      dataKey="avgDailyMinutes"
+                      type="monotone"
+                      stroke="#60a5fa"
+                      strokeWidth={2}
+                      strokeDasharray="0.1 8"
+                      strokeLinecap="round"
+                      activeDot={false}
+                      dot={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <h2>Month-wise Usage (Last 12 Months)</h2>
+                <span className="subtle">Total vs Daily Avg</span>
+              </div>
+              <div style={{ width: '100%', height: 250 }}>
+                <ResponsiveContainer>
+                  <ComposedChart
+                    data={historyTrends.monthly}
+                    margin={{ left: 6, right: 8, top: 12, bottom: 20 }}
+                  >
+                    <CartesianGrid vertical={false} stroke="#f4f4f5" />
+                    <XAxis
+                      dataKey="date"
+                      axisLine={false}
+                      tickLine={false}
+                      tickMargin={8}
+                      stroke="#71717a"
+                      fontSize={11}
+                      tickFormatter={(value) => {
+                        const d = new Date(`${String(value)}T00:00:00`)
+                        return d.toLocaleDateString(undefined, {
+                          month: 'short',
+                        })
+                      }}
+                    >
+                      <Label
+                        value="Month"
+                        position="bottom"
+                        offset={4}
+                        fill="#71717a"
+                        fontSize={11}
+                      />
+                    </XAxis>
+                    <YAxis
+                      axisLine={false}
+                      tickLine={false}
+                      stroke="#71717a"
+                      fontSize={11}
+                    >
+                      <Label
+                        value="Minutes"
+                        angle={-90}
+                        position="insideLeft"
+                        style={{ textAnchor: 'middle' }}
+                        fill="#71717a"
+                        fontSize={11}
+                      />
+                    </YAxis>
+                    <Tooltip
+                      formatter={(value, name) => [
+                        formatDuration(Number(value ?? 0) * 60),
+                        String(name),
+                      ]}
+                      labelFormatter={(value) => {
+                        const d = new Date(`${String(value)}T00:00:00`)
+                        return d.toLocaleDateString(undefined, {
+                          month: 'long',
+                          year: 'numeric',
+                        })
+                      }}
+                      contentStyle={{
+                        background: '#ffffff',
+                        border: '1px solid #d4d4d8',
+                        borderRadius: 6,
+                        color: '#18181b',
+                        fontSize: 12,
+                      }}
+                    />
+                    <Bar
+                      isAnimationActive={false}
+                      name="Month Total"
+                      dataKey="totalMinutes"
+                      fill="#2563eb"
+                      maxBarSize={14}
+                      radius={[4, 4, 0, 0]}
+                    />
+                    <Line
+                      isAnimationActive={false}
+                      name="Daily Avg"
+                      dataKey="avgDailyMinutes"
+                      type="monotone"
+                      stroke="#60a5fa"
+                      strokeWidth={2}
+                      strokeDasharray="0.1 8"
+                      strokeLinecap="round"
+                      activeDot={false}
+                      dot={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+          </div>
+
           <section className="panel">
             <div className="panel-header">
               <h2>Previous Day Usage</h2>

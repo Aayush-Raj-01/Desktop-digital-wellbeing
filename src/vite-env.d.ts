@@ -55,14 +55,62 @@ export interface DayData {
   sessions: SessionRow[]
 }
 
+export interface HistoryTrendPoint {
+  date: string
+  totalMinutes: number
+  avgDailyMinutes: number
+}
+
+export interface HistoryTrendsData {
+  weekly: HistoryTrendPoint[]
+  monthly: HistoryTrendPoint[]
+}
+
+export interface ChromeTabActive {
+  id: number
+  hwnd: number
+  title: string
+  is_focused: number
+  start_time: number
+}
+
+export interface ChromeTabTotal {
+  title: string
+  visits: number
+  is_active: number
+  total_duration: number
+}
+
+export interface ChromeTabRow {
+  id: number
+  hwnd: number
+  title: string
+  is_focused: number
+  start_time: number
+  end_time: number | null
+  duration: number
+  is_active: number
+}
+
+export interface ChromeTabsData {
+  activeTabs: ChromeTabActive[]
+  tabTotals: ChromeTabTotal[]
+  recentTabs: ChromeTabRow[]
+  todayStartSec: number
+}
+
 declare global {
   interface Window {
     traceTime: {
       getStatus: () => Promise<{ running: boolean; pid: number | null }>
       startTracker: () => Promise<{ running: boolean; pid: number | null }>
       stopTracker: () => Promise<void>
+      getAutoStart: () => Promise<boolean>
+      setAutoStart: (enabled: boolean) => Promise<boolean>
       getDashboard: () => Promise<DashboardData>
       getDayData: (dateStr: string) => Promise<DayData>
+      getHistoryTrends: () => Promise<HistoryTrendsData>
+      getChromeTabs: () => Promise<ChromeTabsData>
       getIgnoredProcesses: () => Promise<string[]>
       saveIgnoredProcesses: (entries: string[]) => Promise<string[]>
       onTrackerEvent: (callback: (event: Record<string, unknown>) => void) => () => void

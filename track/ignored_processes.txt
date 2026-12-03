@@ -83,4 +83,26 @@ wslservice.exe
 zapfast.exe
 mysqld.exe
 pg_ctl.exe
+postgres.exe
+nvrla.exe
+PresentMon_x64.exe
+FvContainer.exe
+FvContainer.System.exe
+Secure System
+Registry
+Memory Compression
+dwm.exe
+NgcIso.exe
+DefenderAiPlatformHost.exe
+DefenderSessionHelper.exe
+SecurityHealthService.exe
+SecurityHealthSystray.exe
+AggregatorHost.exe
+dasHost.exe
+SearchProtocolHost.exe
+SearchFilterHost.exe
+ipf_helper.exe
+VaultPlugin.exe
 tracker.exe
+SnippingTool.exe
+FxSound.exe

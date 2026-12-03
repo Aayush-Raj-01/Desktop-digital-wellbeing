@@ -1,4 +1,4 @@
-import { app, BrowserWindow ,ipcMain,Menu , Tray , nativeImage } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, powerMonitor } from 'electron'
 import { ChildProcessWithoutNullStreams ,execFile,spawn } from 'node:child_process'
 import fs from 'node:fs'
 import {promisify} from 'node:util'
@@ -34,26 +34,62 @@ let isQuitting = false
 
 let tray: Tray | null = null
 
+function showMainWindow() {
+  if (!win || win.isDestroyed()) {
+    createWindow()
+    return
+  }
+  if (win.isMinimized()) {
+    win.restore()
+  }
+  win.show()
+  win.focus()
+}
+
+let trayTooltipTimer: NodeJS.Timeout | null = null
+
+function formatDurationShort(totalSeconds: number): string {
+  const secs = Math.max(0, Math.floor(totalSeconds))
+  const h = Math.floor(secs / 3600)
+  const m = Math.floor((secs % 3600) / 60)
+  const s = secs % 60
+  if (h > 0) return `${h}h ${m}m`
+  if (m > 0) return `${m}m ${s}s`
+  return `${s}s`
+}
+
+async function updateTrayTooltip() {
+  if (!tray || tray.isDestroyed()) return
+  try {
+    const startOfDay = new Date()
+    startOfDay.setHours(0, 0, 0, 0)
+    const todayStartSec = Math.floor(startOfDay.getTime() / 1000)
+    const todayEndSec = todayStartSec + 86400
+    const stats = await computeDayStats(todayStartSec, todayEndSec)
+    const stateLabel = trackerProc && !trackerProc.killed ? 'Tracking' : 'Paused'
+    tray.setToolTip(
+      `TraceTime (${stateLabel})\nToday Uptime: ${formatDurationShort(stats.totalOpenSeconds)}`,
+    )
+  } catch {
+    // Keep existing tooltip if query fails
+  }
+}
+
 function createTray() {
-  const iconPath = path.join(process.env.VITE_PUBLIC!, 'icon.png')
+  const icoPath = path.join(process.env.VITE_PUBLIC!, 'icon.ico')
+  const pngPath = path.join(process.env.VITE_PUBLIC!, 'icon.png')
+  const iconPath = fs.existsSync(icoPath) ? icoPath : pngPath
   const icon = fs.existsSync(iconPath)
     ? nativeImage.createFromPath(iconPath)
     : nativeImage.createEmpty()
 
   tray = new Tray(icon)
-  tray.setToolTip('TraceTime — Running in background')
+  tray.setToolTip('TraceTime — Today Uptime: 0s')
 
   const contextMenu = Menu.buildFromTemplate([
     {
       label: 'Open TraceTime',
-      click: () => {
-        if (!win || win.isDestroyed()) {
-          createWindow()
-        } else {
-          win.show()
-          win.focus()
-        }
-      },
+      click: showMainWindow,
     },
     { type: 'separator' },
     {
@@ -66,14 +102,14 @@ function createTray() {
   ])
 
   tray.setContextMenu(contextMenu)
-  tray.on('double-click', () => {
-    if (!win || win.isDestroyed()) {
-      createWindow()
-    } else {
-      win.show()
-      win.focus()
-    }
-  })
+  tray.on('click', showMainWindow)
+  tray.on('double-click', showMainWindow)
+
+  void updateTrayTooltip()
+  if (trayTooltipTimer) clearInterval(trayTooltipTimer)
+  trayTooltipTimer = setInterval(() => {
+    void updateTrayTooltip()
+  }, 10000)
 }
 
 function getTrackPaths(){
@@ -179,18 +215,56 @@ async function runSqliteJson<T>(sql: string): Promise<T[]> {
 
 
 function createWindow() {
+  const icoPath = path.join(process.env.VITE_PUBLIC!, 'icon.ico')
+  const pngPath = path.join(process.env.VITE_PUBLIC!, 'icon.png')
+  const windowIcon = fs.existsSync(icoPath) ? icoPath : pngPath
+
+  let splashWin: BrowserWindow | null = null
+  const splashPath = path.join(process.env.VITE_PUBLIC!, 'splash.html')
+  if (fs.existsSync(splashPath)) {
+    splashWin = new BrowserWindow({
+      width: 340,
+      height: 340,
+      frame: false,
+      resizable: false,
+      alwaysOnTop: true,
+      backgroundColor: '#f4f4f5',
+      icon: windowIcon,
+    })
+    void splashWin.loadFile(splashPath)
+  }
+
   win = new BrowserWindow({
-    icon: path.join(process.env.VITE_PUBLIC, 'electron-vite.svg'),
+    show: false,
+    backgroundColor: '#f4f4f5',
+    icon: windowIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.mjs'),
     },
   })
-  win.setMenu(null);
-  win.on('close',(e) => {
-    if(!isQuitting){
-      e.preventDefault()
-      win?.hide()
-    }
+  win.setMenu(null)
+
+  const splashShownAt = Date.now()
+  win.once('ready-to-show', () => {
+    const elapsed = Date.now() - splashShownAt
+    const waitMs = splashWin ? Math.max(0, 1200 - elapsed) : 0
+    setTimeout(() => {
+      if (splashWin && !splashWin.isDestroyed()) {
+        splashWin.close()
+        splashWin = null
+      }
+      if (win && !win.isDestroyed()) {
+        win.show()
+      }
+    }, waitMs)
+  })
+  win.on('minimize', () => {
+    win?.hide()
+  })
+  // Clicking X closes and destroys the BrowserWindow (terminating the renderer
+  // process to free RAM) while Electron + tracker.exe stay alive in the tray.
+  win.on('closed', () => {
+    win = null
   })
 
   // Test active push message to Renderer-process.
@@ -227,6 +301,10 @@ let isStoppingTracker = false
 
 app.on('before-quit', async (e) => {
   isQuitting = true
+  if (trayTooltipTimer) {
+    clearInterval(trayTooltipTimer)
+    trayTooltipTimer = null
+  }
   if (trackerProc && !isStoppingTracker) {
     e.preventDefault()
     isStoppingTracker = true
@@ -332,8 +410,58 @@ async function computeDayStats(dayStartSec: number, dayEndSec: number) {
   return { totalOpenSeconds, appTotals, sessions }
 }
 
+const gotTheLock = app.requestSingleInstanceLock()
+
+if (!gotTheLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (!win || win.isDestroyed()) {
+      createWindow()
+    } else {
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+    }
+  })
+}
+
+function getLoginOptions() {
+  const args = app.isPackaged
+    ? ['--hidden']
+    : [path.resolve(app.getAppPath()), '--hidden']
+  return { path: process.execPath, args }
+}
+
 app.whenReady().then(() => {
+  if (!gotTheLock) return
+
+  const loginOpts = getLoginOptions()
+  if (app.isPackaged) {
+    const loginSettings = app.getLoginItemSettings(loginOpts)
+    if (!loginSettings.openAtLogin) {
+      app.setLoginItemSettings({
+        openAtLogin: true,
+        ...loginOpts,
+      })
+    }
+  }
+
   createTray()
+  powerMonitor.on('resume', () => {
+    void updateTrayTooltip()
+  })
+  ipcMain.handle('app:get-autostart', () =>
+    app.getLoginItemSettings(getLoginOptions()).openAtLogin,
+  )
+  ipcMain.handle('app:set-autostart', (_event, enabled: boolean) => {
+    const opts = getLoginOptions()
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      ...opts,
+    })
+    return app.getLoginItemSettings(opts).openAtLogin
+  })
   ipcMain.handle('tracker:start', () => startTracker())
   ipcMain.handle('tracker:stop', () => stopTracker())
   ipcMain.handle('tracker:status', () => ({
@@ -394,6 +522,196 @@ app.whenReady().then(() => {
     return { date: dateStr, ...stats }
   })
 
+  ipcMain.handle('db:get-history-trends', async () => {
+    const now = new Date()
+    const nowSec = Math.floor(now.getTime() / 1000)
+
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const oldestDate = new Date(now.getFullYear(), now.getMonth() - 11, 1)
+    const oldestSec = Math.floor(oldestDate.getTime() / 1000)
+
+    const rows = await runSqliteJson<DayAppRow>(`
+      SELECT id, app_name, app_key, start_time, end_time, is_active, process_count
+      FROM app_sessions
+      WHERE start_time < ${nowSec + 86400}
+        AND (is_active = 1 OR end_time > ${oldestSec});
+    `)
+
+    // Map YYYY-MM-DD -> intervals on that day
+    const dayIntervals = new Map<string, Array<[number, number]>>()
+    const fmtDate = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+    for (const row of rows) {
+      const start = Math.max(oldestSec, row.start_time)
+      const end = Math.min(
+        nowSec,
+        row.is_active ? nowSec : (row.end_time ?? row.start_time),
+      )
+      if (end <= start) continue
+
+      const cursor = new Date(start * 1000)
+      cursor.setHours(0, 0, 0, 0)
+      while (Math.floor(cursor.getTime() / 1000) < end) {
+        const dStart = Math.floor(cursor.getTime() / 1000)
+        const dEnd = dStart + 86400
+        const cs = Math.max(start, dStart)
+        const ce = Math.min(end, dEnd)
+        if (ce > cs) {
+          const key = fmtDate(cursor)
+          const list = dayIntervals.get(key)
+          if (list) list.push([cs, ce])
+          else dayIntervals.set(key, [[cs, ce]])
+        }
+        cursor.setDate(cursor.getDate() + 1)
+      }
+    }
+
+    const daySeconds = new Map<string, number>()
+    for (const [key, list] of dayIntervals.entries()) {
+      daySeconds.set(key, mergeIntervalsSeconds(list))
+    }
+
+    // Weekly: last 12 weeks (Monday-based)
+    const dayOfWeek = (todayStart.getDay() + 6) % 7 // 0=Mon..6=Sun
+    const thisMonday = new Date(todayStart)
+    thisMonday.setDate(todayStart.getDate() - dayOfWeek)
+
+    const weekly = []
+    for (let w = 11; w >= 0; w--) {
+      const wStart = new Date(thisMonday)
+      wStart.setDate(thisMonday.getDate() - w * 7)
+      let totalSec = 0
+      let activeDays = 0
+      for (let d = 0; d < 7; d++) {
+        const cur = new Date(wStart)
+        cur.setDate(wStart.getDate() + d)
+        const sec = daySeconds.get(fmtDate(cur)) ?? 0
+        if (sec > 0) activeDays += 1
+        totalSec += sec
+      }
+      const avgSec = activeDays > 0 ? Math.round(totalSec / activeDays) : 0
+      weekly.push({
+        date: fmtDate(wStart),
+        totalMinutes: Math.round(totalSec / 60),
+        avgDailyMinutes: Math.round(avgSec / 60),
+      })
+    }
+
+    // Monthly: last 12 months
+    const monthly = []
+    for (let m = 11; m >= 0; m--) {
+      const mStart = new Date(now.getFullYear(), now.getMonth() - m, 1)
+      const daysInMonth = new Date(
+        mStart.getFullYear(),
+        mStart.getMonth() + 1,
+        0,
+      ).getDate()
+      let totalSec = 0
+      let activeDays = 0
+      for (let d = 1; d <= daysInMonth; d++) {
+        const cur = new Date(mStart.getFullYear(), mStart.getMonth(), d)
+        const sec = daySeconds.get(fmtDate(cur)) ?? 0
+        if (sec > 0) activeDays += 1
+        totalSec += sec
+      }
+      const avgSec = activeDays > 0 ? Math.round(totalSec / activeDays) : 0
+      monthly.push({
+        date: fmtDate(mStart),
+        totalMinutes: Math.round(totalSec / 60),
+        avgDailyMinutes: Math.round(avgSec / 60),
+      })
+    }
+
+    return { weekly, monthly }
+  })
+
+  ipcMain.handle('db:get-chrome-tabs', async () => {
+    const startOfDay = new Date()
+    startOfDay.setHours(0, 0, 0, 0)
+    const todayStartSec = Math.floor(startOfDay.getTime() / 1000)
+    const todayEndSec = todayStartSec + 86400
+    const nowSec = Math.floor(Date.now() / 1000)
+
+    const rows = await runSqliteJson<{
+      id: number
+      hwnd: number
+      title: string
+      is_focused: number
+      start_time: number
+      end_time: number | null
+      is_active: number
+    }>(`
+      SELECT id, hwnd, title, is_focused, start_time, end_time, is_active
+      FROM chrome_tabs
+      WHERE start_time < ${todayEndSec}
+        AND (is_active = 1 OR end_time > ${todayStartSec})
+      ORDER BY start_time DESC;
+    `)
+
+    const activeTabs: Array<{
+      id: number
+      hwnd: number
+      title: string
+      is_focused: number
+      start_time: number
+    }> = []
+
+    const titleMap = new Map<
+      string,
+      { title: string; visits: number; is_active: number; intervals: Array<[number, number]> }
+    >()
+
+    const recentTabs = rows.slice(0, 60).map((row) => {
+      const rawEnd = row.is_active ? nowSec : (row.end_time ?? row.start_time)
+      const clampedStart = Math.max(todayStartSec, row.start_time)
+      const clampedEnd = Math.min(todayEndSec, nowSec, rawEnd)
+      const dur = Math.max(0, clampedEnd - clampedStart)
+      return { ...row, duration: dur }
+    })
+
+    for (const row of rows) {
+      if (row.is_active) {
+        activeTabs.push({
+          id: row.id,
+          hwnd: row.hwnd,
+          title: row.title,
+          is_focused: row.is_focused,
+          start_time: row.start_time,
+        })
+      }
+      const rawEnd = row.is_active ? nowSec : (row.end_time ?? row.start_time)
+      const clampedStart = Math.max(todayStartSec, row.start_time)
+      const clampedEnd = Math.min(todayEndSec, nowSec, rawEnd)
+      const dur = Math.max(0, clampedEnd - clampedStart)
+
+      const existing = titleMap.get(row.title)
+      if (existing) {
+        existing.visits += 1
+        if (row.is_active) existing.is_active = 1
+        if (dur > 0) existing.intervals.push([clampedStart, clampedEnd])
+      } else {
+        titleMap.set(row.title, {
+          title: row.title,
+          visits: 1,
+          is_active: row.is_active ? 1 : 0,
+          intervals: dur > 0 ? [[clampedStart, clampedEnd]] : [],
+        })
+      }
+    }
+
+    const tabTotals = Array.from(titleMap.values())
+      .map((entry) => ({
+        title: entry.title,
+        visits: entry.visits,
+        is_active: entry.is_active,
+        total_duration: mergeIntervalsSeconds(entry.intervals),
+      }))
+      .sort((a, b) => b.total_duration - a.total_duration)
+
+    return { activeTabs, tabTotals, recentTabs, todayStartSec }
+  })
+
   ipcMain.handle('ignore:get', () => {
     const { ignorePath } = getTrackPaths()
     if (!fs.existsSync(ignorePath)) return []
@@ -419,6 +737,8 @@ app.whenReady().then(() => {
     return normalized
   })
   
-  createWindow()
+  if (!process.argv.includes('--hidden')) {
+    createWindow()
+  }
   startTracker()
 })

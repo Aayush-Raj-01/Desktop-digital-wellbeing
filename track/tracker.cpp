@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -311,8 +312,69 @@ struct AppGroupSummary {
 struct ScanSnapshot {
   unordered_map<DWORD, TrackedProcess> processes;
   unordered_map<string, AppGroupSummary> applications;
+  unordered_map<uintptr_t, string> chromeWindows; // hwnd -> tab title
+  uintptr_t foregroundHwnd = 0;
   bool ok = false;
 };
+
+struct ChromeEnumContext {
+  const unordered_map<DWORD, TrackedProcess> *processes = nullptr;
+  unordered_map<uintptr_t, string> *chromeWindows = nullptr;
+};
+
+static string wideToUtf8(const wstring &ws) {
+  if (ws.empty())
+    return "";
+  int len = WideCharToMultiByte(CP_UTF8, 0, ws.data(),
+                                static_cast<int>(ws.size()), nullptr, 0,
+                                nullptr, nullptr);
+  if (len <= 0)
+    return "";
+  string out(static_cast<size_t>(len), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()),
+                      &out[0], len, nullptr, nullptr);
+  return out;
+}
+
+static string stripChromeSuffix(string title) {
+  const string suffix = " - Google Chrome";
+  if (title.size() > suffix.size() &&
+      title.compare(title.size() - suffix.size(), suffix.size(), suffix) == 0) {
+    title.erase(title.size() - suffix.size());
+  }
+  return trimWhitespace(title);
+}
+
+static BOOL CALLBACK enumChromeWindowsProc(HWND hwnd, LPARAM lParam) {
+  if (!IsWindowVisible(hwnd))
+    return TRUE;
+
+  int textLen = GetWindowTextLengthW(hwnd);
+  if (textLen <= 0)
+    return TRUE;
+
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0)
+    return TRUE;
+
+  auto *ctx = reinterpret_cast<ChromeEnumContext *>(lParam);
+  auto it = ctx->processes->find(pid);
+  if (it == ctx->processes->end() || it->second.exeLower != "chrome.exe")
+    return TRUE;
+
+  wstring wbuf(static_cast<size_t>(textLen) + 1, L'\0');
+  int copied = GetWindowTextW(hwnd, &wbuf[0], textLen + 1);
+  if (copied <= 0)
+    return TRUE;
+  wbuf.resize(static_cast<size_t>(copied));
+
+  string title = stripChromeSuffix(wideToUtf8(wbuf));
+  if (!title.empty()) {
+    (*ctx->chromeWindows)[reinterpret_cast<uintptr_t>(hwnd)] = move(title);
+  }
+  return TRUE;
+}
 
 class ProcessScanner {
 public:
@@ -426,6 +488,13 @@ public:
       appSummary.pids.push_back(entry.first);
     }
 
+    ChromeEnumContext enumCtx{&snapshot.processes, &snapshot.chromeWindows};
+    EnumWindows(enumChromeWindowsProc, reinterpret_cast<LPARAM>(&enumCtx));
+    HWND fg = GetForegroundWindow();
+    if (fg != nullptr) {
+      snapshot.foregroundHwnd = reinterpret_cast<uintptr_t>(fg);
+    }
+
     snapshot.ok = true;
     return snapshot;
   }
@@ -514,6 +583,24 @@ public:
         ON app_sessions(app_key, is_active);
       CREATE INDEX IF NOT EXISTS idx_app_sessions_time
         ON app_sessions(app_name, start_time, end_time);
+
+      CREATE TABLE IF NOT EXISTS chrome_tabs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hwnd INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        is_focused INTEGER NOT NULL DEFAULT 0,
+        start_time INTEGER NOT NULL,
+        end_time INTEGER,
+        duration INTEGER,
+        is_active INTEGER NOT NULL DEFAULT 1
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_chrome_tabs_active
+        ON chrome_tabs(is_active);
+      CREATE INDEX IF NOT EXISTS idx_chrome_tabs_hwnd_active
+        ON chrome_tabs(hwnd, is_active);
+      CREATE INDEX IF NOT EXISTS idx_chrome_tabs_time
+        ON chrome_tabs(start_time, end_time);
     )";
 
     if (!execSQL(schemaSQL)) {
@@ -568,6 +655,21 @@ public:
       WHERE is_active = 1;
     )";
 
+    const char *recoverChromeSQL = R"(
+      UPDATE chrome_tabs
+      SET
+        end_time = MAX(
+          start_time,
+          COALESCE((SELECT last_active_time FROM tracker_state WHERE id = 1), 0)
+        ),
+        duration = MAX(
+          0,
+          COALESCE((SELECT last_active_time FROM tracker_state WHERE id = 1), 0) - start_time
+        ),
+        is_active = 0
+      WHERE is_active = 1;
+    )";
+
     if (!execSQL(recoverUsageSQL)) {
       rollbackTransaction();
       return false;
@@ -580,22 +682,30 @@ public:
     }
     int recoveredApps = sqlite3_changes(db_);
 
+    if (!execSQL(recoverChromeSQL)) {
+      rollbackTransaction();
+      return false;
+    }
+    int recoveredChrome = sqlite3_changes(db_);
+
     if (!commitTransaction()) {
       rollbackTransaction();
       return false;
     }
 
-    if (recoveredUsage > 0 || recoveredApps > 0) {
+    if (recoveredUsage > 0 || recoveredApps > 0 || recoveredChrome > 0) {
       logger_.info("Recovered sessions -> process: " +
                    to_string(recoveredUsage) +
-                   ", app: " + to_string(recoveredApps));
+                   ", app: " + to_string(recoveredApps) +
+                   ", chrome_tabs: " + to_string(recoveredChrome));
     }
     return true;
   }
 
   bool finalizeAllActiveSessions(
-      unordered_map<string, ActiveAppSession> &activeApps) {
-    time_t now = time(nullptr);
+      unordered_map<string, ActiveAppSession> &activeApps,
+      time_t endTimeOverride = 0) {
+    time_t now = (endTimeOverride > 0) ? endTimeOverride : time(nullptr);
     if (!beginTransaction())
       return false;
 
@@ -615,8 +725,17 @@ public:
       WHERE is_active = 1;
     )";
 
+    const char *closeChromeSQL = R"(
+      UPDATE chrome_tabs
+      SET end_time = MAX(start_time, ?),
+          duration = MAX(0, ? - start_time),
+          is_active = 0
+      WHERE is_active = 1;
+    )";
+
     if (!runCloseAllStmt(closeUsageSQL, now) ||
-        !runCloseAllStmt(closeAppSQL, now)) {
+        !runCloseAllStmt(closeAppSQL, now) ||
+        !runCloseAllStmt(closeChromeSQL, now)) {
       rollbackTransaction();
       return false;
     }
@@ -730,7 +849,8 @@ public:
   // application-level sessions (app_sessions) atomically in one transaction.
   bool reconcileScan(const ScanSnapshot &snapshot,
                      unordered_map<DWORD, TrackedProcess> &prevProcesses,
-                     unordered_map<string, ActiveAppSession> &activeApps) {
+                     unordered_map<string, ActiveAppSession> &activeApps,
+                     unordered_map<uintptr_t, string> &prevChromeTabs) {
     time_t now = time(nullptr);
     if (!beginTransaction())
       return false;
@@ -765,8 +885,21 @@ public:
       WHERE app_key = ? AND is_active = 1;
     )";
 
+    const char *insertChromeSQL = R"(
+      INSERT INTO chrome_tabs (hwnd, title, is_focused, start_time, is_active)
+      VALUES (?, ?, ?, ?, 1);
+    )";
+    const char *closeChromeSQL = R"(
+      UPDATE chrome_tabs
+      SET end_time = MAX(start_time, ?),
+          duration = MAX(0, ? - start_time),
+          is_active = 0
+      WHERE hwnd = ? AND is_active = 1;
+    )";
+
     StmtGuard insertProcStmt, closeProcStmt;
     StmtGuard insertAppStmt, updateAppCountStmt, closeAppStmt;
+    StmtGuard insertChromeStmt, closeChromeStmt;
 
     if (sqlite3_prepare_v2(db_, insertProcSQL, -1, &insertProcStmt.stmt,
                            nullptr) != SQLITE_OK ||
@@ -777,7 +910,11 @@ public:
         sqlite3_prepare_v2(db_, updateAppCountSQL, -1,
                            &updateAppCountStmt.stmt, nullptr) != SQLITE_OK ||
         sqlite3_prepare_v2(db_, closeAppSQL, -1, &closeAppStmt.stmt, nullptr) !=
-            SQLITE_OK) {
+            SQLITE_OK ||
+        sqlite3_prepare_v2(db_, insertChromeSQL, -1, &insertChromeStmt.stmt,
+                           nullptr) != SQLITE_OK ||
+        sqlite3_prepare_v2(db_, closeChromeSQL, -1, &closeChromeStmt.stmt,
+                           nullptr) != SQLITE_OK) {
       logger_.error("Failed to prepare reconcile statements: " +
                     string(sqlite3_errmsg(db_)));
       rollbackTransaction();
@@ -855,6 +992,35 @@ public:
       }
     }
 
+    // 5. Reconcile Chrome window/tab titles
+    bool chromeChanged = false;
+    for (const auto &prevTab : prevChromeTabs) {
+      uintptr_t hwnd = prevTab.first;
+      auto currIt = snapshot.chromeWindows.find(hwnd);
+      if (currIt == snapshot.chromeWindows.end() ||
+          currIt->second != prevTab.second) {
+        if (!execCloseChromeTab(closeChromeStmt.stmt, hwnd, now)) {
+          rollbackTransaction();
+          return false;
+        }
+        chromeChanged = true;
+      }
+    }
+
+    for (const auto &currTab : snapshot.chromeWindows) {
+      uintptr_t hwnd = currTab.first;
+      auto prevIt = prevChromeTabs.find(hwnd);
+      if (prevIt == prevChromeTabs.end() || prevIt->second != currTab.second) {
+        int focused = (snapshot.foregroundHwnd == hwnd) ? 1 : 0;
+        if (!execInsertChromeTab(insertChromeStmt.stmt, hwnd, currTab.second,
+                                 focused, now)) {
+          rollbackTransaction();
+          return false;
+        }
+        chromeChanged = true;
+      }
+    }
+
     if (!commitTransaction()) {
       rollbackTransaction();
       return false;
@@ -889,6 +1055,11 @@ public:
     }
 
     prevProcesses = snapshot.processes;
+    prevChromeTabs = snapshot.chromeWindows;
+    if (chromeChanged) {
+      logger_.emitEvent("chrome_tab_changed",
+                        "\"openWindows\":" + to_string(prevChromeTabs.size()));
+    }
     return true;
   }
 
@@ -998,6 +1169,37 @@ private:
     bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
     if (!ok) {
       logger_.error("Close app_sessions failed: " +
+                    string(sqlite3_errmsg(db_)));
+    }
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    return ok;
+  }
+
+  bool execInsertChromeTab(sqlite3_stmt *stmt, uintptr_t hwnd,
+                           const string &title, int isFocused,
+                           time_t startTime) {
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(hwnd));
+    sqlite3_bind_text(stmt, 2, title.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 3, isFocused);
+    sqlite3_bind_int64(stmt, 4, static_cast<sqlite3_int64>(startTime));
+    bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    if (!ok) {
+      logger_.error("Insert chrome_tabs failed: " +
+                    string(sqlite3_errmsg(db_)));
+    }
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    return ok;
+  }
+
+  bool execCloseChromeTab(sqlite3_stmt *stmt, uintptr_t hwnd, time_t endTime) {
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(endTime));
+    sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(endTime));
+    sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(hwnd));
+    bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    if (!ok) {
+      logger_.error("Close chrome_tabs failed: " +
                     string(sqlite3_errmsg(db_)));
     }
     sqlite3_reset(stmt);
@@ -1147,15 +1349,31 @@ public:
 
     int scanCount = 0;
     time_t lastStatusEmit = 0;
+    time_t lastScanWallTime = time(nullptr);
+    const time_t sleepThresholdSec =
+        max<time_t>(15, (cfg_.scanIntervalMs / 1000) * 10);
 
     while (running.load()) {
+      time_t scanWallNow = time(nullptr);
+      if (scanWallNow - lastScanWallTime > sleepThresholdSec) {
+        logger_.info("System sleep/suspend detected (gap " +
+                     to_string(scanWallNow - lastScanWallTime) +
+                     "s). Closing pre-sleep sessions at " +
+                     to_string(lastScanWallTime) + ".");
+        db_.finalizeAllActiveSessions(activeApps_, lastScanWallTime);
+        prevProcesses_.clear();
+        prevChromeTabs_.clear();
+      }
+      lastScanWallTime = scanWallNow;
+
       if (ignoreMgr_.reloadIfChanged(logger_)) {
         db_.closeIgnoredActiveSessions(ignoreMgr_.entries(), activeApps_);
       }
 
       ScanSnapshot snapshot = ProcessScanner::scan(ignoreMgr_, logger_);
       if (snapshot.ok) {
-        db_.reconcileScan(snapshot, prevProcesses_, activeApps_);
+        db_.reconcileScan(snapshot, prevProcesses_, activeApps_,
+                          prevChromeTabs_);
 
         time_t now = time(nullptr);
         if (now - lastStatusEmit >= 5) {
@@ -1206,6 +1424,7 @@ private:
   DatabaseManager db_;
   unordered_map<DWORD, TrackedProcess> prevProcesses_;
   unordered_map<string, ActiveAppSession> activeApps_;
+  unordered_map<uintptr_t, string> prevChromeTabs_;
 };
 
 } // namespace
