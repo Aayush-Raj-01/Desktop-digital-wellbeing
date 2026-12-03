@@ -19,6 +19,7 @@ A lightweight C++ process-monitoring engine paired with an Electron + React + Ty
 ## Table of Contents
 
 - [Overview](#overview)
+- [Screenshots](#screenshots)
 - [Features](#features)
   - [1. Application-Level Session Tracking](#1-application-level-session-tracking)
   - [2. Real Wall-Clock Uptime (No Double-Counting)](#2-real-wall-clock-uptime-no-double-counting)
@@ -45,6 +46,24 @@ A lightweight C++ process-monitoring engine paired with an Electron + React + Ty
 
 - A native **C++17** service (`tracker.exe`) snapshots Windows processes every second, groups multi-process apps (like Chrome, VS Code, Electron, Spotify) into a single logical application session, tracks active Chrome window tabs, and writes atomically to **SQLite (WAL mode)**.
 - An **Electron + React** desktop UI displays live usage, interactive charts, Chrome tab switches, and historical trends, and completely unloads its Chromium renderer when you click **X** so background tracking uses minimal RAM.
+
+---
+
+## Screenshots
+
+### Demo
+<video src="docs/demo.mp4" controls width="100%"></video>
+
+> If your Markdown viewer does not render inline video, [open `docs/demo.mp4`](docs/demo.mp4).
+
+### Overview
+![TraceTime Overview](docs/screenshots/overview.png)
+
+### Usage Pie
+![TraceTime Usage Pie](docs/screenshots/usage-pie.jpg)
+
+### Previous Days (Week-wise & Month-wise)
+![TraceTime Previous Days](docs/screenshots/previous-days.jpg)
 
 ---
 
