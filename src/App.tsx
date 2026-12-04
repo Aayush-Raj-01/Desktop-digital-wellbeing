@@ -169,6 +169,7 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [autoStart, setAutoStart] = useState(false)
   const [initialLoading, setInitialLoading] = useState(true)
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null)
 
   const refreshAll = useCallback(async () => {
     const [nextStatus, nextDash, nextIgnore, nextAutoStart, nextChrome] =
@@ -219,6 +220,9 @@ function App() {
       void refreshAll()
     })
 
+    void window.traceTime.getUpdateReady().then(setUpdateVersion)
+    const unsubUpdate = window.traceTime.onUpdateReady(setUpdateVersion)
+
     const pollTimer = setInterval(() => {
       void window.traceTime.getDashboard().then(setDashboard)
       void window.traceTime.getChromeTabs().then(setChromeTabs)
@@ -232,6 +236,7 @@ function App() {
       mounted = false
       unsubEvent()
       unsubStatus()
+      unsubUpdate()
       clearInterval(pollTimer)
       clearInterval(tickTimer)
     }
@@ -445,6 +450,14 @@ function App() {
         </div>
 
         <div className="controls">
+          {updateVersion && (
+            <button
+              className="btn btn-primary"
+              onClick={() => void window.traceTime.restartAndUpdate()}
+            >
+              Update &amp; Restart (v{updateVersion})
+            </button>
+          )}
           <div
             className="boot-rocker-wrap"
             title="Launch TraceTime hidden in tray on Windows startup"
@@ -452,7 +465,6 @@ function App() {
             <span className="boot-rocker-caption">
               Start on boot: <strong>{autoStart ? 'Yes' : 'No'}</strong>
             </span>
-            {/* From Uiverse.io by m1her - https://uiverse.io/m1her/odd-fireant-56 */}
             <div className="boot-rocker-slot">
               <div className="boot-rocker">
                 <div className="boot-rocker-inner">
@@ -483,7 +495,6 @@ function App() {
             </div>
           </div>
 
-          {/* From Uiverse.io by dopekid_9309 - https://uiverse.io/dopekid_9309/tiny-dog-80 */}
           <div className="tt-comic-btn-container">
             <button
               className="tt-comic-btn"
@@ -504,7 +515,6 @@ function App() {
         </div>
       </header>
 
-      {/* From Uiverse.io by uiverse-astronaut */}
       <nav className="cir-tabs-wrap" aria-label="Primary navigation">
         <div className="cir-tabs">
           <input
@@ -710,7 +720,7 @@ function App() {
                           Math.max(
                             0,
                             nowSec -
-                              Math.max(dashboard.todayStartSec, app.start_time),
+                            Math.max(dashboard.todayStartSec, app.start_time),
                           ),
                         )}
                       </span>
@@ -881,18 +891,20 @@ function App() {
               <div className="active-list">
                 {chromeTabs.activeTabs.map((ct) => (
                   <div className="active-row" key={ct.id}>
-                    <div>
-                      <div className="app-name">{ct.title}</div>
+                    <div className="chrome-row-main">
+                      <div className="app-name chrome-row-title" title={ct.title}>
+                        {ct.title}
+                      </div>
                       <div className="app-meta">
                         Opened {formatTime(ct.start_time)}
                       </div>
                     </div>
-                    <span className="duration-mono">
+                    <span className="duration-mono" style={{ flexShrink: 0 }}>
                       {formatDuration(
                         Math.max(
                           0,
                           nowSec -
-                            Math.max(chromeTabs.todayStartSec, ct.start_time),
+                          Math.max(chromeTabs.todayStartSec, ct.start_time),
                         ),
                       )}
                     </span>
@@ -911,19 +923,21 @@ function App() {
               <div className="empty-state">No Chrome tab usage recorded today yet.</div>
             ) : (
               <div className="table-wrap">
-                <table>
+                <table className="chrome-table">
                   <thead>
                     <tr>
                       <th>Tab Title</th>
-                      <th>Status</th>
-                      <th>Switches</th>
-                      <th>Total Time</th>
+                      <th className="chrome-col-status">Status</th>
+                      <th className="chrome-col-switches">Switches</th>
+                      <th className="chrome-col-duration">Total Time</th>
                     </tr>
                   </thead>
                   <tbody>
                     {chromeTabs.tabTotals.map((row) => (
                       <tr key={row.title}>
-                        <td>{row.title}</td>
+                        <td className="chrome-title-cell" title={row.title}>
+                          {row.title}
+                        </td>
                         <td>
                           <span
                             className={`state-tag ${row.is_active ? 'live' : 'idle'}`}
@@ -949,20 +963,22 @@ function App() {
               <div className="empty-state">No tab switches recorded today yet.</div>
             ) : (
               <div className="table-wrap">
-                <table>
+                <table className="chrome-table">
                   <thead>
                     <tr>
                       <th>Tab Title</th>
-                      <th>Status</th>
-                      <th>Started</th>
-                      <th>Ended</th>
-                      <th>Duration</th>
+                      <th className="chrome-col-status">Status</th>
+                      <th className="chrome-col-clock">Started</th>
+                      <th className="chrome-col-clock">Ended</th>
+                      <th className="chrome-col-duration">Duration</th>
                     </tr>
                   </thead>
                   <tbody>
                     {chromeTabs.recentTabs.map((t) => (
                       <tr key={t.id}>
-                        <td>{t.title}</td>
+                        <td className="chrome-title-cell" title={t.title}>
+                          {t.title}
+                        </td>
                         <td>
                           <span
                             className={`state-tag ${t.is_active ? 'live' : 'idle'}`}
@@ -976,13 +992,13 @@ function App() {
                           {formatDuration(
                             t.is_active
                               ? Math.max(
-                                  0,
-                                  nowSec -
-                                    Math.max(
-                                      chromeTabs.todayStartSec,
-                                      t.start_time,
-                                    ),
-                                )
+                                0,
+                                nowSec -
+                                Math.max(
+                                  chromeTabs.todayStartSec,
+                                  t.start_time,
+                                ),
+                              )
                               : t.duration,
                           )}
                         </td>

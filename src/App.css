@@ -939,3 +939,41 @@ tr:hover td {
   pointer-events: none;
   animation: tt-comic-action-lines 0.5s ease-out forwards;
 }
+
+.chrome-row-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.chrome-row-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chrome-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.chrome-title-cell {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chrome-col-status {
+  width: 82px;
+}
+
+.chrome-col-switches {
+  width: 92px;
+}
+
+.chrome-col-clock {
+  width: 98px;
+}
+
+.chrome-col-duration {
+  width: 112px;
+}

@@ -113,6 +113,9 @@ declare global {
       getChromeTabs: () => Promise<ChromeTabsData>
       getIgnoredProcesses: () => Promise<string[]>
       saveIgnoredProcesses: (entries: string[]) => Promise<string[]>
+      getUpdateReady: () => Promise<string | null>
+      restartAndUpdate: () => Promise<void>
+      onUpdateReady: (callback: (version: string) => void) => () => void
       onTrackerEvent: (callback: (event: Record<string, unknown>) => void) => () => void
       onStatusChanged: (callback: (status: { running: boolean; code?: number }) => void) => () => void
     }

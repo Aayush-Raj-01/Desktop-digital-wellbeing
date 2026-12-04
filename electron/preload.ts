@@ -35,6 +35,13 @@ contextBridge.exposeInMainWorld('traceTime', {
   getChromeTabs: () => ipcRenderer.invoke('db:get-chrome-tabs'),
   getIgnoredProcesses: () => ipcRenderer.invoke('ignore:get'),
   saveIgnoredProcesses: (entries: string[]) => ipcRenderer.invoke('ignore:save', entries),
+  getUpdateReady: () => ipcRenderer.invoke('app:get-update-ready'),
+  restartAndUpdate: () => ipcRenderer.invoke('app:restart-and-update'),
+  onUpdateReady: (callback: (version: string) => void) => {
+    const listener = (_: unknown, version: string) => callback(version)
+    ipcRenderer.on('app:update-ready', listener)
+    return () => ipcRenderer.off('app:update-ready', listener)
+  },
   onTrackerEvent: (callback: (event: Record<string, unknown>) => void) => {
     const listener = (_: unknown, evt: Record<string, unknown>) => callback(evt)
     ipcRenderer.on('tracker:event', listener)

@@ -4,6 +4,12 @@ import fs from 'node:fs'
 import {promisify} from 'node:util'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import updaterPkg from 'electron-updater'
+
+
+
+const { autoUpdater } = updaterPkg
+
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const execFileAsync = promisify(execFile)
@@ -468,6 +474,31 @@ function getLoginOptions() {
   return { path: process.execPath, args }
 }
 
+let updateReadyVersion: string | null = null
+
+function setupAutoUpdate(){
+  if(!app.isPackaged) return
+
+  autoUpdater.autoDownload = true
+  autoUpdater.autoInstallOnAppQuit = true
+
+  autoUpdater.on('update-downloaded',(info) => {
+    updateReadyVersion = info.version
+    win?.webContents.send('app:update-ready',info.version)
+  })
+  ipcMain.handle('app:get-update-ready', () => updateReadyVersion)
+  ipcMain.handle('app:restart-and-update',async () => {
+    isQuitting = true
+    await stopTracker()
+    autoUpdater.quitAndInstall(true,true)
+  })
+
+  void autoUpdater.checkForUpdates()
+  setInterval(() => {
+    void autoUpdater.checkForUpdates()
+  },8*60*60*1000)
+}
+
 app.whenReady().then(() => {
   if (!gotTheLock) return
 
@@ -483,6 +514,7 @@ app.whenReady().then(() => {
   }
 
   createTray()
+  setupAutoUpdate()
   powerMonitor.on('resume', () => {
     void updateTrayTooltip()
   })
