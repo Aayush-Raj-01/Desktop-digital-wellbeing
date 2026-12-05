@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import {
   Bar,
   BarChart,
@@ -10,6 +10,7 @@ import {
   Line,
   Pie,
   PieChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -162,6 +163,8 @@ function App() {
     weekly: [],
     monthly: [],
   })
+  const [weekIndex, setWeekIndex] = useState<number | null>(null)
+  const [monthIndex, setMonthIndex] = useState<number | null>(null)
   const [ignored, setIgnored] = useState<string[]>([])
   const [newIgnore, setNewIgnore] = useState('')
   const [search, setSearch] = useState('')
@@ -1012,18 +1015,81 @@ function App() {
         </>
       )}
 
-      {tab === 'history' && (
+      {tab === 'history' && (() => {
+        const maxWeekIdx = Math.max(0, historyTrends.weekly.length - 1)
+        const activeWeekIdx =
+          weekIndex === null ? maxWeekIdx : Math.min(Math.max(0, weekIndex), maxWeekIdx)
+        const activeWeek = historyTrends.weekly[activeWeekIdx]
+
+        const maxMonthIdx = Math.max(0, historyTrends.monthly.length - 1)
+        const activeMonthIdx =
+          monthIndex === null ? maxMonthIdx : Math.min(Math.max(0, monthIndex), maxMonthIdx)
+        const activeMonth = historyTrends.monthly[activeMonthIdx]
+
+        const formatWeekLabel = (startStr: string, endStr: string) => {
+          const s = new Date(`${startStr}T00:00:00`)
+          const e = new Date(`${endStr}T00:00:00`)
+          if (s.getMonth() === e.getMonth()) {
+            return `${s.toLocaleDateString(undefined, { month: 'short' })} ${s.getDate()}–${e.getDate()}, ${e.getFullYear()}`
+          }
+          return `${s.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${e.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
+        }
+
+        const formatMonthLabel = (monthStart: string) =>
+          new Date(`${monthStart}T00:00:00`).toLocaleDateString(undefined, {
+            month: 'long',
+            year: 'numeric',
+          })
+
+        return (
         <>
           <div className="two-col">
             <section className="panel">
               <div className="panel-header">
-                <h2>Week-wise Usage (Last 12 Weeks)</h2>
-                <span className="subtle">Total vs Daily Avg</span>
+                <div>
+                  <h2>Weekly Usage</h2>
+                  <span className="subtle">
+                    {activeWeek
+                      ? `${formatWeekLabel(activeWeek.startDate, activeWeek.endDate)} · Total ${formatDuration(activeWeek.totalMinutes * 60)} · Avg ${formatDuration(activeWeek.avgDailyMinutes * 60)}/day`
+                      : 'No data'}
+                  </span>
+                </div>
+                {historyTrends.weekly.length > 0 && (
+                  <div className="trend-controls">
+                    <button
+                      type="button"
+                      className="btn trend-btn"
+                      aria-label="Previous week"
+                      disabled={activeWeekIdx <= 0}
+                      onClick={() => setWeekIndex(Math.max(0, activeWeekIdx - 1))}
+                    >
+                      <ChevronLeft size={14} />
+                    </button>
+                    <input
+                      type="range"
+                      className="trend-slider"
+                      aria-label="Select week"
+                      min={0}
+                      max={maxWeekIdx}
+                      value={activeWeekIdx}
+                      onChange={(e) => setWeekIndex(Number(e.target.value))}
+                    />
+                    <button
+                      type="button"
+                      className="btn trend-btn"
+                      aria-label="Next week"
+                      disabled={activeWeekIdx >= maxWeekIdx}
+                      onClick={() => setWeekIndex(Math.min(maxWeekIdx, activeWeekIdx + 1))}
+                    >
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                )}
               </div>
               <div style={{ width: '100%', height: 250 }}>
                 <ResponsiveContainer>
-                  <ComposedChart
-                    data={historyTrends.weekly}
+                  <BarChart
+                    data={activeWeek?.days ?? []}
                     margin={{ left: 6, right: 8, top: 12, bottom: 20 }}
                   >
                     <CartesianGrid vertical={false} stroke="#f4f4f5" />
@@ -1036,140 +1102,43 @@ function App() {
                       fontSize={11}
                       tickFormatter={(value) => {
                         const d = new Date(`${String(value)}T00:00:00`)
+                        return d.toLocaleDateString(undefined, { weekday: 'short' })
+                      }}
+                    >
+                      <Label
+                        value="Day"
+                        position="bottom"
+                        offset={4}
+                        fill="#71717a"
+                        fontSize={11}
+                      />
+                    </XAxis>
+                    <YAxis
+                      axisLine={false}
+                      tickLine={false}
+                      stroke="#71717a"
+                      fontSize={11}
+                    >
+                      <Label
+                        value="Minutes"
+                        angle={-90}
+                        position="insideLeft"
+                        style={{ textAnchor: 'middle' }}
+                        fill="#71717a"
+                        fontSize={11}
+                      />
+                    </YAxis>
+                    <Tooltip
+                      formatter={(value) => [
+                        formatDuration(Number(value ?? 0) * 60),
+                        'Usage',
+                      ]}
+                      labelFormatter={(value) => {
+                        const d = new Date(`${String(value)}T00:00:00`)
                         return d.toLocaleDateString(undefined, {
+                          weekday: 'short',
                           month: 'short',
                           day: 'numeric',
-                        })
-                      }}
-                    >
-                      <Label
-                        value="Week"
-                        position="bottom"
-                        offset={4}
-                        fill="#71717a"
-                        fontSize={11}
-                      />
-                    </XAxis>
-                    <YAxis
-                      axisLine={false}
-                      tickLine={false}
-                      stroke="#71717a"
-                      fontSize={11}
-                    >
-                      <Label
-                        value="Minutes"
-                        angle={-90}
-                        position="insideLeft"
-                        style={{ textAnchor: 'middle' }}
-                        fill="#71717a"
-                        fontSize={11}
-                      />
-                    </YAxis>
-                    <Tooltip
-                      formatter={(value, name) => [
-                        formatDuration(Number(value ?? 0) * 60),
-                        String(name),
-                      ]}
-                      labelFormatter={(value) => {
-                        const date = new Date(`${String(value)}T00:00:00`)
-                        const endDate = new Date(date)
-                        endDate.setDate(date.getDate() + 6)
-                        if (date.getMonth() === endDate.getMonth()) {
-                          return `${date.toLocaleDateString(undefined, { month: 'long' })} ${date.getDate()}–${endDate.getDate()}, ${endDate.getFullYear()}`
-                        }
-                        return `${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${endDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
-                      }}
-                      contentStyle={{
-                        background: '#ffffff',
-                        border: '1px solid #d4d4d8',
-                        borderRadius: 6,
-                        color: '#18181b',
-                        fontSize: 12,
-                      }}
-                    />
-                    <Bar
-                      isAnimationActive={false}
-                      name="Week Total"
-                      dataKey="totalMinutes"
-                      fill="#2563eb"
-                      maxBarSize={14}
-                      radius={[4, 4, 0, 0]}
-                    />
-                    <Line
-                      isAnimationActive={false}
-                      name="Daily Avg"
-                      dataKey="avgDailyMinutes"
-                      type="monotone"
-                      stroke="#60a5fa"
-                      strokeWidth={2}
-                      strokeDasharray="0.1 8"
-                      strokeLinecap="round"
-                      activeDot={false}
-                      dot={false}
-                    />
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </div>
-            </section>
-
-            <section className="panel">
-              <div className="panel-header">
-                <h2>Month-wise Usage (Last 12 Months)</h2>
-                <span className="subtle">Total vs Daily Avg</span>
-              </div>
-              <div style={{ width: '100%', height: 250 }}>
-                <ResponsiveContainer>
-                  <ComposedChart
-                    data={historyTrends.monthly}
-                    margin={{ left: 6, right: 8, top: 12, bottom: 20 }}
-                  >
-                    <CartesianGrid vertical={false} stroke="#f4f4f5" />
-                    <XAxis
-                      dataKey="date"
-                      axisLine={false}
-                      tickLine={false}
-                      tickMargin={8}
-                      stroke="#71717a"
-                      fontSize={11}
-                      tickFormatter={(value) => {
-                        const d = new Date(`${String(value)}T00:00:00`)
-                        return d.toLocaleDateString(undefined, {
-                          month: 'short',
-                        })
-                      }}
-                    >
-                      <Label
-                        value="Month"
-                        position="bottom"
-                        offset={4}
-                        fill="#71717a"
-                        fontSize={11}
-                      />
-                    </XAxis>
-                    <YAxis
-                      axisLine={false}
-                      tickLine={false}
-                      stroke="#71717a"
-                      fontSize={11}
-                    >
-                      <Label
-                        value="Minutes"
-                        angle={-90}
-                        position="insideLeft"
-                        style={{ textAnchor: 'middle' }}
-                        fill="#71717a"
-                        fontSize={11}
-                      />
-                    </YAxis>
-                    <Tooltip
-                      formatter={(value, name) => [
-                        formatDuration(Number(value ?? 0) * 60),
-                        String(name),
-                      ]}
-                      labelFormatter={(value) => {
-                        const d = new Date(`${String(value)}T00:00:00`)
-                        return d.toLocaleDateString(undefined, {
-                          month: 'long',
                           year: 'numeric',
                         })
                       }}
@@ -1181,27 +1150,149 @@ function App() {
                         fontSize: 12,
                       }}
                     />
+                    {activeWeek && activeWeek.avgDailyMinutes > 0 && (
+                      <ReferenceLine
+                        y={activeWeek.avgDailyMinutes}
+                        stroke="#60a5fa"
+                        strokeDasharray="4 4"
+                      />
+                    )}
                     <Bar
                       isAnimationActive={false}
-                      name="Month Total"
+                      name="Day Total"
+                      dataKey="totalMinutes"
+                      fill="#2563eb"
+                      maxBarSize={28}
+                      radius={[4, 4, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Monthly Usage</h2>
+                  <span className="subtle">
+                    {activeMonth
+                      ? `${formatMonthLabel(activeMonth.monthStart)} · Total ${formatDuration(activeMonth.totalMinutes * 60)} · Avg ${formatDuration(activeMonth.avgDailyMinutes * 60)}/day`
+                      : 'No data'}
+                  </span>
+                </div>
+                {historyTrends.monthly.length > 0 && (
+                  <div className="trend-controls">
+                    <button
+                      type="button"
+                      className="btn trend-btn"
+                      aria-label="Previous month"
+                      disabled={activeMonthIdx <= 0}
+                      onClick={() => setMonthIndex(Math.max(0, activeMonthIdx - 1))}
+                    >
+                      <ChevronLeft size={14} />
+                    </button>
+                    <input
+                      type="range"
+                      className="trend-slider"
+                      aria-label="Select month"
+                      min={0}
+                      max={maxMonthIdx}
+                      value={activeMonthIdx}
+                      onChange={(e) => setMonthIndex(Number(e.target.value))}
+                    />
+                    <button
+                      type="button"
+                      className="btn trend-btn"
+                      aria-label="Next month"
+                      disabled={activeMonthIdx >= maxMonthIdx}
+                      onClick={() => setMonthIndex(Math.min(maxMonthIdx, activeMonthIdx + 1))}
+                    >
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div style={{ width: '100%', height: 250 }}>
+                <ResponsiveContainer>
+                  <BarChart
+                    data={activeMonth?.days ?? []}
+                    margin={{ left: 6, right: 8, top: 12, bottom: 20 }}
+                  >
+                    <CartesianGrid vertical={false} stroke="#f4f4f5" />
+                    <XAxis
+                      dataKey="date"
+                      axisLine={false}
+                      tickLine={false}
+                      tickMargin={8}
+                      minTickGap={6}
+                      stroke="#71717a"
+                      fontSize={11}
+                      tickFormatter={(value) => {
+                        const d = new Date(`${String(value)}T00:00:00`)
+                        return String(d.getDate())
+                      }}
+                    >
+                      <Label
+                        value="Day of Month"
+                        position="bottom"
+                        offset={4}
+                        fill="#71717a"
+                        fontSize={11}
+                      />
+                    </XAxis>
+                    <YAxis
+                      axisLine={false}
+                      tickLine={false}
+                      stroke="#71717a"
+                      fontSize={11}
+                    >
+                      <Label
+                        value="Minutes"
+                        angle={-90}
+                        position="insideLeft"
+                        style={{ textAnchor: 'middle' }}
+                        fill="#71717a"
+                        fontSize={11}
+                      />
+                    </YAxis>
+                    <Tooltip
+                      formatter={(value) => [
+                        formatDuration(Number(value ?? 0) * 60),
+                        'Usage',
+                      ]}
+                      labelFormatter={(value) => {
+                        const d = new Date(`${String(value)}T00:00:00`)
+                        return d.toLocaleDateString(undefined, {
+                          weekday: 'short',
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })
+                      }}
+                      contentStyle={{
+                        background: '#ffffff',
+                        border: '1px solid #d4d4d8',
+                        borderRadius: 6,
+                        color: '#18181b',
+                        fontSize: 12,
+                      }}
+                    />
+                    {activeMonth && activeMonth.avgDailyMinutes > 0 && (
+                      <ReferenceLine
+                        y={activeMonth.avgDailyMinutes}
+                        stroke="#60a5fa"
+                        strokeDasharray="4 4"
+                      />
+                    )}
+                    <Bar
+                      isAnimationActive={false}
+                      name="Day Total"
                       dataKey="totalMinutes"
                       fill="#2563eb"
                       maxBarSize={14}
                       radius={[4, 4, 0, 0]}
                     />
-                    <Line
-                      isAnimationActive={false}
-                      name="Daily Avg"
-                      dataKey="avgDailyMinutes"
-                      type="monotone"
-                      stroke="#60a5fa"
-                      strokeWidth={2}
-                      strokeDasharray="0.1 8"
-                      strokeLinecap="round"
-                      activeDot={false}
-                      dot={false}
-                    />
-                  </ComposedChart>
+                  </BarChart>
                 </ResponsiveContainer>
               </div>
             </section>
@@ -1334,7 +1425,8 @@ function App() {
             </section>
           </div>
         </>
-      )}
+        )
+      })()}
 
       {tab === 'sessions' && (
         <section className="panel">

@@ -55,15 +55,29 @@ export interface DayData {
   sessions: SessionRow[]
 }
 
-export interface HistoryTrendPoint {
+export interface HistoryDayPoint {
   date: string
   totalMinutes: number
+}
+
+export interface HistoryWeekBucket {
+  startDate: string
+  endDate: string
+  totalMinutes: number
   avgDailyMinutes: number
+  days: HistoryDayPoint[]
+}
+
+export interface HistoryMonthBucket {
+  monthStart: string
+  totalMinutes: number
+  avgDailyMinutes: number
+  days: HistoryDayPoint[]
 }
 
 export interface HistoryTrendsData {
-  weekly: HistoryTrendPoint[]
-  monthly: HistoryTrendPoint[]
+  weekly: HistoryWeekBucket[]
+  monthly: HistoryMonthBucket[]
 }
 
 export interface ChromeTabActive {

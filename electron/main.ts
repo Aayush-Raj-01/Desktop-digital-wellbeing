@@ -496,7 +496,7 @@ function setupAutoUpdate(){
   void autoUpdater.checkForUpdates()
   setInterval(() => {
     void autoUpdater.checkForUpdates()
-  },8*60*60*1000)
+  },4*60*60*1000)
 }
 
 app.whenReady().then(() => {
@@ -657,33 +657,49 @@ app.whenReady().then(() => {
       daySeconds.set(key, mergeIntervalsSeconds(list))
     }
 
-    // Weekly: last 12 weeks (Monday-based)
+    // Weekly: all Monday-based weeks from oldestDate's week up to thisMonday
     const dayOfWeek = (todayStart.getDay() + 6) % 7 // 0=Mon..6=Sun
     const thisMonday = new Date(todayStart)
     thisMonday.setDate(todayStart.getDate() - dayOfWeek)
 
+    const oldestDow = (oldestDate.getDay() + 6) % 7
+    const firstMonday = new Date(oldestDate)
+    firstMonday.setDate(oldestDate.getDate() - oldestDow)
+
     const weekly = []
-    for (let w = 11; w >= 0; w--) {
-      const wStart = new Date(thisMonday)
-      wStart.setDate(thisMonday.getDate() - w * 7)
+    for (
+      const wStart = new Date(firstMonday);
+      wStart.getTime() <= thisMonday.getTime();
+      wStart.setDate(wStart.getDate() + 7)
+    ) {
+      const days = []
       let totalSec = 0
       let activeDays = 0
       for (let d = 0; d < 7; d++) {
         const cur = new Date(wStart)
         cur.setDate(wStart.getDate() + d)
-        const sec = daySeconds.get(fmtDate(cur)) ?? 0
+        const dateKey = fmtDate(cur)
+        const sec = daySeconds.get(dateKey) ?? 0
         if (sec > 0) activeDays += 1
         totalSec += sec
+        days.push({
+          date: dateKey,
+          totalMinutes: Math.round(sec / 60),
+        })
       }
+      const wEnd = new Date(wStart)
+      wEnd.setDate(wStart.getDate() + 6)
       const avgSec = activeDays > 0 ? Math.round(totalSec / activeDays) : 0
       weekly.push({
-        date: fmtDate(wStart),
+        startDate: fmtDate(wStart),
+        endDate: fmtDate(wEnd),
         totalMinutes: Math.round(totalSec / 60),
         avgDailyMinutes: Math.round(avgSec / 60),
+        days,
       })
     }
 
-    // Monthly: last 12 months
+    // Monthly: last 12 months, with each day as its own point
     const monthly = []
     for (let m = 11; m >= 0; m--) {
       const mStart = new Date(now.getFullYear(), now.getMonth() - m, 1)
@@ -692,19 +708,26 @@ app.whenReady().then(() => {
         mStart.getMonth() + 1,
         0,
       ).getDate()
+      const days = []
       let totalSec = 0
       let activeDays = 0
       for (let d = 1; d <= daysInMonth; d++) {
         const cur = new Date(mStart.getFullYear(), mStart.getMonth(), d)
-        const sec = daySeconds.get(fmtDate(cur)) ?? 0
+        const dateKey = fmtDate(cur)
+        const sec = daySeconds.get(dateKey) ?? 0
         if (sec > 0) activeDays += 1
         totalSec += sec
+        days.push({
+          date: dateKey,
+          totalMinutes: Math.round(sec / 60),
+        })
       }
       const avgSec = activeDays > 0 ? Math.round(totalSec / activeDays) : 0
       monthly.push({
-        date: fmtDate(mStart),
+        monthStart: fmtDate(mStart),
         totalMinutes: Math.round(totalSec / 60),
         avgDailyMinutes: Math.round(avgSec / 60),
+        days,
       })
     }
 

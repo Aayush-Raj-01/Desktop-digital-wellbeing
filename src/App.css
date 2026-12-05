@@ -977,3 +977,22 @@ tr:hover td {
 .chrome-col-duration {
   width: 112px;
 }
+
+.trend-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trend-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+.trend-slider {
+  width: 110px;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
