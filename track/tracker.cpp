@@ -611,8 +611,16 @@ public:
     return true;
   }
 
+  void checkpointWal(const char *mode = "PASSIVE") {
+    if (!db_)
+      return;
+    string sql = string("PRAGMA wal_checkpoint(") + mode + ");";
+    execSQL(sql);
+  }
+
   void close() {
     if (db_) {
+      checkpointWal("TRUNCATE");
       sqlite3_close(db_);
       db_ = nullptr;
     }
@@ -1309,6 +1317,7 @@ public:
     if (!db_.recoverPreviousSessions()) {
       logger_.warn("Previous session recovery encountered an error.");
     }
+    db_.checkpointWal("TRUNCATE");
 
     ignoreMgr_.reloadIfChanged(logger_);
     db_.closeIgnoredActiveSessions(ignoreMgr_.entries(), activeApps_);
@@ -1387,6 +1396,9 @@ public:
       }
 
       ++scanCount;
+      if (scanCount % 60 == 0) {
+        db_.checkpointWal("PASSIVE");
+      }
       if (cfg_.maxScans > 0 && scanCount >= cfg_.maxScans) {
         running.store(false);
         break;

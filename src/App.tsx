@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import {
   Bar,
@@ -142,6 +142,58 @@ const EMPTY_CHROME_TABS: ChromeTabsData = {
   todayStartSec: 0,
 }
 
+const TOOLTIP_CONTENT_STYLE = {
+  background: '#ffffff',
+  border: '1px solid #d4d4d8',
+  borderRadius: 6,
+  color: '#18181b',
+  fontSize: 12,
+}
+
+interface PieSlice {
+  name: string
+  value: number
+  pct: number
+  color: string
+}
+
+const UsagePieChart = memo(function UsagePieChart({
+  slices,
+}: {
+  slices: PieSlice[]
+}) {
+  return (
+    <div style={{ width: '100%', height: 300 }}>
+      <ResponsiveContainer>
+        <PieChart>
+          <Pie
+            isAnimationActive={false}
+            data={slices}
+            dataKey="value"
+            nameKey="name"
+            cx="50%"
+            cy="50%"
+            innerRadius={62}
+            outerRadius={112}
+            paddingAngle={2}
+          >
+            {slices.map((slice) => (
+              <Cell key={slice.name} fill={slice.color} />
+            ))}
+          </Pie>
+          <Tooltip
+            formatter={(value) => [
+              formatDuration(Number(value ?? 0)),
+              'Time Today',
+            ]}
+            contentStyle={TOOLTIP_CONTENT_STYLE}
+          />
+        </PieChart>
+      </ResponsiveContainer>
+    </div>
+  )
+})
+
 function App() {
   const [tab, setTab] = useState<TabId>('overview')
   const [status, setStatus] = useState<{ running: boolean; pid: number | null }>({
@@ -158,6 +210,7 @@ function App() {
     totalOpenSeconds: 0,
     appTotals: [],
     sessions: [],
+    chromeTabs: { tabTotals: [], recentTabs: [] },
   })
   const [historyTrends, setHistoryTrends] = useState<HistoryTrendsData>({
     weekly: [],
@@ -789,39 +842,7 @@ function App() {
             {pieBreakdown.slices.length === 0 ? (
               <div className="empty-state">No usage data recorded today yet.</div>
             ) : (
-              <div style={{ width: '100%', height: 300 }}>
-                <ResponsiveContainer>
-                  <PieChart>
-                    <Pie
-                      data={pieBreakdown.slices}
-                      dataKey="value"
-                      nameKey="name"
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={62}
-                      outerRadius={112}
-                      paddingAngle={2}
-                    >
-                      {pieBreakdown.slices.map((slice) => (
-                        <Cell key={slice.name} fill={slice.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      formatter={(value) => [
-                        formatDuration(Number(value ?? 0)),
-                        'Time Today',
-                      ]}
-                      contentStyle={{
-                        background: '#ffffff',
-                        border: '1px solid #d4d4d8',
-                        borderRadius: 5,
-                        color: '#18181b',
-                        fontSize: 12,
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
+              <UsagePieChart slices={pieBreakdown.slices} />
             )}
           </section>
 
@@ -1387,7 +1408,12 @@ function App() {
                           fontSize: 12,
                         }}
                       />
-                      <Bar dataKey="minutes" fill="#2563eb" radius={[0, 4, 4, 0]} />
+                      <Bar
+                        isAnimationActive={false}
+                        dataKey="minutes"
+                        fill="#2563eb"
+                        radius={[0, 4, 4, 0]}
+                      />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -1424,6 +1450,43 @@ function App() {
               )}
             </section>
           </div>
+
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Chrome Tabs ({dayData.date})</h2>
+              <span className="subtle">
+                {dayData.chromeTabs.tabTotals.length} unique tabs
+              </span>
+            </div>
+            {dayData.chromeTabs.tabTotals.length === 0 ? (
+              <div className="empty-state">
+                No Chrome tabs recorded for {dayData.date}.
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table className="chrome-table">
+                  <thead>
+                    <tr>
+                      <th>Tab Title</th>
+                      <th className="chrome-col-switches">Visits</th>
+                      <th className="chrome-col-duration">Total Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dayData.chromeTabs.tabTotals.slice(0, 40).map((tabRow) => (
+                      <tr key={tabRow.title}>
+                        <td className="chrome-title-cell" title={tabRow.title}>
+                          {tabRow.title}
+                        </td>
+                        <td>{tabRow.visits}</td>
+                        <td>{formatDuration(tabRow.total_duration)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         </>
         )
       })()}

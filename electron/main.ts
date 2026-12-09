@@ -225,7 +225,7 @@ async function runSqliteJson<T>(sql: string): Promise<T[]> {
 
   const args = [
     '-cmd',
-    '.timeout 3000',
+    '.timeout 5000',
     '-cmd',
     'PRAGMA query_only = ON;',
     '-json',
@@ -233,19 +233,19 @@ async function runSqliteJson<T>(sql: string): Promise<T[]> {
     sql,
   ]
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const { stdout } = await execFileAsync(sqliteExe, args, {
         windowsHide: true,
-        timeout: 5000,
+        timeout: 10000,
       })
       const trimmed = stdout.trim()
       return trimmed ? (JSON.parse(trimmed) as T[]) : []
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       if (msg.includes('no such table')) return []
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 120))
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 150 * (attempt + 1)))
         continue
       }
       throw err
@@ -518,6 +518,15 @@ app.whenReady().then(() => {
   powerMonitor.on('resume', () => {
     void updateTrayTooltip()
   })
+  powerMonitor.on('shutdown', () => {
+    isQuitting = true
+    if (trackerProc && !isStoppingTracker) {
+      isStoppingTracker = true
+      void stopTracker().finally(() => {
+        app.quit()
+      })
+    }
+  })
   ipcMain.handle('app:get-autostart', () =>
     app.getLoginItemSettings(getLoginOptions()).openAtLogin,
   )
@@ -594,7 +603,13 @@ app.whenReady().then(() => {
   ipcMain.handle('db:get-day-data', async (_event, dateStr: string) => {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr)
     if (!match) {
-      return { date: dateStr, totalOpenSeconds: 0, appTotals: [], sessions: [] }
+      return {
+        date: dateStr,
+        totalOpenSeconds: 0,
+        appTotals: [],
+        sessions: [],
+        chromeTabs: { tabTotals: [], recentTabs: [] },
+      }
     }
     const year = Number(match[1])
     const month = Number(match[2]) - 1
@@ -603,8 +618,18 @@ app.whenReady().then(() => {
     const dayStartSec = Math.floor(dayStart.getTime() / 1000)
     const dayEndSec = dayStartSec + 86400
 
-    const stats = await computeDayStats(dayStartSec, dayEndSec)
-    return { date: dateStr, ...stats }
+    const [stats, chromeStats] = await Promise.all([
+      computeDayStats(dayStartSec, dayEndSec),
+      computeChromeDayStats(dayStartSec, dayEndSec),
+    ])
+    return {
+      date: dateStr,
+      ...stats,
+      chromeTabs: {
+        tabTotals: chromeStats.tabTotals,
+        recentTabs: chromeStats.recentTabs,
+      },
+    }
   })
 
   ipcMain.handle('db:get-history-trends', async () => {
@@ -734,16 +759,9 @@ app.whenReady().then(() => {
     return { weekly, monthly }
   })
 
-  let lastGoodChromeTabs: unknown = null
-
-  ipcMain.handle('db:get-chrome-tabs', async () => {
-    const startOfDay = new Date()
-    startOfDay.setHours(0, 0, 0, 0)
-    const todayStartSec = Math.floor(startOfDay.getTime() / 1000)
-    const todayEndSec = todayStartSec + 86400
+  async function computeChromeDayStats(dayStartSec: number, dayEndSec: number) {
     const nowSec = Math.floor(Date.now() / 1000)
-
-    let rows: Array<{
+    const rows = await runSqliteJson<{
       id: number
       hwnd: number
       title: string
@@ -751,20 +769,13 @@ app.whenReady().then(() => {
       start_time: number
       end_time: number | null
       is_active: number
-    }> = []
-    try {
-      rows = await runSqliteJson(`
-        SELECT id, hwnd, title, is_focused, start_time, end_time, is_active
-        FROM chrome_tabs
-        WHERE start_time < ${todayEndSec}
-          AND (is_active = 1 OR end_time > ${todayStartSec})
-        ORDER BY start_time DESC;
-      `)
-    } catch (err) {
-      console.error('[db:get-chrome-tabs]', err)
-      if (lastGoodChromeTabs) return lastGoodChromeTabs
-      return { activeTabs: [], tabTotals: [], recentTabs: [], todayStartSec }
-    }
+    }>(`
+      SELECT id, hwnd, title, is_focused, start_time, end_time, is_active
+      FROM chrome_tabs
+      WHERE start_time < ${dayEndSec}
+        AND (is_active = 1 OR end_time > ${dayStartSec})
+      ORDER BY start_time DESC;
+    `)
 
     const activeTabs: Array<{
       id: number
@@ -781,8 +792,8 @@ app.whenReady().then(() => {
 
     const recentTabs = rows.slice(0, 60).map((row) => {
       const rawEnd = row.is_active ? nowSec : (row.end_time ?? row.start_time)
-      const clampedStart = Math.max(todayStartSec, row.start_time)
-      const clampedEnd = Math.min(todayEndSec, nowSec, rawEnd)
+      const clampedStart = Math.max(dayStartSec, row.start_time)
+      const clampedEnd = Math.min(dayEndSec, nowSec, rawEnd)
       const dur = Math.max(0, clampedEnd - clampedStart)
       return { ...row, duration: dur }
     })
@@ -798,8 +809,8 @@ app.whenReady().then(() => {
         })
       }
       const rawEnd = row.is_active ? nowSec : (row.end_time ?? row.start_time)
-      const clampedStart = Math.max(todayStartSec, row.start_time)
-      const clampedEnd = Math.min(todayEndSec, nowSec, rawEnd)
+      const clampedStart = Math.max(dayStartSec, row.start_time)
+      const clampedEnd = Math.min(dayEndSec, nowSec, rawEnd)
       const dur = Math.max(0, clampedEnd - clampedStart)
 
       const existing = titleMap.get(row.title)
@@ -826,9 +837,27 @@ app.whenReady().then(() => {
       }))
       .sort((a, b) => b.total_duration - a.total_duration)
 
-    const result = { activeTabs, tabTotals, recentTabs, todayStartSec }
-    lastGoodChromeTabs = result
-    return result
+    return { activeTabs, tabTotals, recentTabs }
+  }
+
+  let lastGoodChromeTabs: unknown = null
+
+  ipcMain.handle('db:get-chrome-tabs', async () => {
+    const startOfDay = new Date()
+    startOfDay.setHours(0, 0, 0, 0)
+    const todayStartSec = Math.floor(startOfDay.getTime() / 1000)
+    const todayEndSec = todayStartSec + 86400
+
+    try {
+      const stats = await computeChromeDayStats(todayStartSec, todayEndSec)
+      const result = { ...stats, todayStartSec }
+      lastGoodChromeTabs = result
+      return result
+    } catch (err) {
+      console.error('[db:get-chrome-tabs]', err)
+      if (lastGoodChromeTabs) return lastGoodChromeTabs
+      return { activeTabs: [], tabTotals: [], recentTabs: [], todayStartSec }
+    }
   })
 
   ipcMain.handle('ignore:get', () => {

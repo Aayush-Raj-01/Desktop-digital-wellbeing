@@ -53,6 +53,10 @@ export interface DayData {
   totalOpenSeconds: number
   appTotals: DayAppTotalRow[]
   sessions: SessionRow[]
+  chromeTabs: {
+    tabTotals: ChromeTabTotal[]
+    recentTabs: ChromeTabRow[]
+  }
 }
 
 export interface HistoryDayPoint {
