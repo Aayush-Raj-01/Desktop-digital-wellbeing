@@ -495,9 +495,9 @@ function App() {
           <img
             src="./icon.png"
             alt="TraceTime logo"
-            width={34}
-            height={34}
-            style={{ borderRadius: 8 }}
+            width={38}
+            height={38}
+            style={{ objectFit: 'contain' }}
           />
           <div className="brand-text">
             <h1>TraceTime</h1>
