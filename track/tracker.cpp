@@ -3,6 +3,7 @@
 
 #include "sqlite3.h"
 #include <cstdlib>  // atoi
+#include <cstddef>  // offsetof
 #include <utility>  // move
 #include <algorithm>
 #include <atomic>
@@ -309,11 +310,20 @@ struct AppGroupSummary {
   vector<DWORD> pids;
 };
 
+struct AppMetadataEntry {
+  string appKey;
+  string displayName;
+  string exePath;
+};
+
 struct ScanSnapshot {
   unordered_map<DWORD, TrackedProcess> processes;
   unordered_map<string, AppGroupSummary> applications;
   unordered_map<uintptr_t, string> chromeWindows; // hwnd -> tab title
   uintptr_t foregroundHwnd = 0;
+  string foregroundAppKey;
+  string foregroundAppName;
+  bool userPresent = true;
   bool ok = false;
 };
 
@@ -344,6 +354,176 @@ static string stripChromeSuffix(string title) {
   }
   return trimWhitespace(title);
 }
+
+static string stripExeSuffix(const string &name) {
+  if (name.size() > 4) {
+    string tail = toLowerAscii(name.substr(name.size() - 4));
+    if (tail == ".exe")
+      return name.substr(0, name.size() - 4);
+  }
+  return name;
+}
+
+static string queryExePathByPid(DWORD pid) {
+  HANDLE hProcess =
+      OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (hProcess == nullptr)
+    return "";
+  wchar_t buf[1024] = {0};
+  DWORD len = 1024;
+  string out;
+  if (QueryFullProcessImageNameW(hProcess, 0, buf, &len) && len > 0) {
+    out = wideToUtf8(wstring(buf, len));
+  }
+  CloseHandle(hProcess);
+  return out;
+}
+
+static string queryFileDescriptionUtf8(const string &exePathUtf8) {
+  if (exePathUtf8.empty())
+    return "";
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, exePathUtf8.data(),
+                                 static_cast<int>(exePathUtf8.size()), nullptr,
+                                 0);
+  if (wlen <= 0)
+    return "";
+  wstring wpath(static_cast<size_t>(wlen) + 1, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, exePathUtf8.data(),
+                      static_cast<int>(exePathUtf8.size()), &wpath[0], wlen);
+
+  static HMODULE hVer = LoadLibraryA("version.dll");
+  if (!hVer)
+    return "";
+  using GetSizeFn = DWORD(WINAPI *)(LPCWSTR, LPDWORD);
+  using GetInfoFn = BOOL(WINAPI *)(LPCWSTR, DWORD, DWORD, LPVOID);
+  using VerQueryFn = BOOL(WINAPI *)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
+  static auto pGetSize = reinterpret_cast<GetSizeFn>(
+      GetProcAddress(hVer, "GetFileVersionInfoSizeW"));
+  static auto pGetInfo =
+      reinterpret_cast<GetInfoFn>(GetProcAddress(hVer, "GetFileVersionInfoW"));
+  static auto pVerQuery =
+      reinterpret_cast<VerQueryFn>(GetProcAddress(hVer, "VerQueryValueW"));
+  if (!pGetSize || !pGetInfo || !pVerQuery)
+    return "";
+
+  DWORD dummy = 0;
+  DWORD size = pGetSize(wpath.c_str(), &dummy);
+  if (size == 0)
+    return "";
+  vector<uint8_t> data(size);
+  if (!pGetInfo(wpath.c_str(), 0, size, data.data()))
+    return "";
+
+  LPVOID ptr = nullptr;
+  UINT len = 0;
+  wchar_t subBlock[128] = L"\\StringFileInfo\\040904b0\\FileDescription";
+  if (pVerQuery(data.data(), L"\\VarFileInfo\\Translation", &ptr, &len) &&
+      len >= 4 && ptr != nullptr) {
+    const uint16_t *pair = static_cast<const uint16_t *>(ptr);
+    swprintf(subBlock, 128, L"\\StringFileInfo\\%04x%04x\\FileDescription",
+             pair[0], pair[1]);
+  }
+  if (!pVerQuery(data.data(), subBlock, &ptr, &len) || len == 0 ||
+      ptr == nullptr) {
+    if (wcscmp(subBlock, L"\\StringFileInfo\\040904b0\\FileDescription") != 0) {
+      if (!pVerQuery(data.data(), L"\\StringFileInfo\\040904b0\\FileDescription",
+                     &ptr, &len) ||
+          len == 0 || ptr == nullptr) {
+        return "";
+      }
+    } else {
+      return "";
+    }
+  }
+  const wchar_t *raw = static_cast<const wchar_t *>(ptr);
+  size_t actualLen = 0;
+  while (actualLen < len && raw[actualLen] != L'\0') {
+    ++actualLen;
+  }
+  return trimWhitespace(wideToUtf8(wstring(raw, actualLen)));
+}
+
+static bool isDisplayPlaying() {
+  static HMODULE hPowr = LoadLibraryA("powrprof.dll");
+  if (!hPowr)
+    return false;
+  using CallNtPowerFn = LONG(WINAPI *)(int, PVOID, ULONG, PVOID, ULONG);
+  static auto pCallNtPower = reinterpret_cast<CallNtPowerFn>(
+      GetProcAddress(hPowr, "CallNtPowerInformation"));
+  if (!pCallNtPower)
+    return false;
+  constexpr int kSystemExecutionState = 16;
+  ULONG state = 0;
+  if (pCallNtPower(kSystemExecutionState, nullptr, 0, &state, sizeof(state)) !=
+      0) {
+    return false;
+  }
+  return (state & ES_DISPLAY_REQUIRED) != 0;
+}
+
+static bool isUserPresentNow() {
+  constexpr DWORD kAwayMs = 2 * 60 * 1000; // 2 minutes without input
+  LASTINPUTINFO lii{};
+  lii.cbSize = sizeof(LASTINPUTINFO);
+  DWORD idleMs = 0;
+  if (GetLastInputInfo(&lii)) {
+    idleMs = GetTickCount() - lii.dwTime;
+  }
+  return (idleMs < kAwayMs) || isDisplayPlaying();
+}
+
+static bool isShellSurfaceExe(const string &exeLower, HWND hwnd) {
+  static const unordered_set<string> kShellSurfaces = {
+      "lockapp.exe",
+      "logonui.exe",
+      "searchhost.exe",
+      "searchapp.exe",
+      "startmenuexperiencehost.exe",
+      "shellexperiencehost.exe",
+      "textinputhost.exe",
+      "screenclippinghost.exe",
+  };
+  if (kShellSurfaces.find(exeLower) != kShellSurfaces.end())
+    return true;
+  if (exeLower == "explorer.exe") {
+    wchar_t cls[128] = {0};
+    int n = GetClassNameW(hwnd, cls, 128);
+    if (n <= 0)
+      return true;
+    wstring wcls(cls, n);
+    // Only count explorer.exe when browsing folders (CabinetWClass/ExploreWClass).
+    return (wcls != L"CabinetWClass" && wcls != L"ExploreWClass");
+  }
+  return false;
+}
+
+#if defined(_WIN64)
+#pragma pack(push, 8)
+struct NtSpiHead {
+  uint32_t NextEntryOffset;
+  uint32_t NumberOfThreads;
+  int64_t WorkingSetPrivateSize;
+  uint32_t HardFaultCount;
+  uint32_t NumberOfThreadsHighWatermark;
+  uint64_t CycleTime;
+  int64_t CreateTime;
+  int64_t UserTime;
+  int64_t KernelTime;
+  uint16_t ImageNameLength;
+  uint16_t ImageNameMaxLength;
+  uint32_t Pad1;
+  const wchar_t *ImageNameBuffer;
+  int32_t BasePriority;
+  uint32_t Pad2;
+  uintptr_t UniqueProcessId;
+  uintptr_t InheritedFromUniqueProcessId;
+};
+#pragma pack(pop)
+static_assert(offsetof(NtSpiHead, ImageNameLength) == 56,
+              "NtSpiHead ImageName offset mismatch");
+static_assert(offsetof(NtSpiHead, UniqueProcessId) == 80,
+              "NtSpiHead UniqueProcessId offset mismatch");
+#endif
 
 static BOOL CALLBACK enumChromeWindowsProc(HWND hwnd, LPARAM lParam) {
   if (!IsWindowVisible(hwnd))
@@ -419,59 +599,133 @@ public:
 
   static ScanSnapshot scan(const IgnoreListManager &ignoreMgr, Logger &logger) {
     ScanSnapshot snapshot;
+    bool scannedViaNt = false;
 
-    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (hSnap == INVALID_HANDLE_VALUE) {
-      logger.error("CreateToolhelp32Snapshot failed with error " +
-                   to_string(GetLastError()));
-      return snapshot;
+#if defined(_WIN64)
+    static HMODULE hNtdll = GetModuleHandleA("ntdll.dll");
+    using NtQuerySysFn = LONG(WINAPI *)(ULONG, PVOID, ULONG, PULONG);
+    static auto pNtQuerySys = hNtdll
+                                  ? reinterpret_cast<NtQuerySysFn>(
+                                        GetProcAddress(hNtdll, "NtQuerySystemInformation"))
+                                  : nullptr;
+    if (pNtQuerySys != nullptr) {
+      constexpr ULONG kSystemProcessInformation = 5;
+      constexpr LONG kStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004L);
+      static vector<uint64_t> ntBuf(64 * 1024);
+
+      LONG status = 0;
+      ULONG needed = 0;
+      while (true) {
+        ULONG bytes = static_cast<ULONG>(ntBuf.size() * sizeof(uint64_t));
+        status = pNtQuerySys(kSystemProcessInformation, ntBuf.data(), bytes,
+                             &needed);
+        if (status == kStatusInfoLengthMismatch) {
+          ntBuf.resize((static_cast<size_t>(needed) + 64 * 1024 + 7) / 8);
+          continue;
+        }
+        break;
+      }
+
+      if (status >= 0) {
+        const uint8_t *base = reinterpret_cast<const uint8_t *>(ntBuf.data());
+        size_t maxBytes = ntBuf.size() * sizeof(uint64_t);
+        size_t off = 0;
+        while (off + sizeof(NtSpiHead) <= maxBytes) {
+          const auto *e = reinterpret_cast<const NtSpiHead *>(base + off);
+          DWORD pid = static_cast<DWORD>(e->UniqueProcessId);
+          if (pid != 0) {
+            string exeName;
+            if (e->ImageNameBuffer != nullptr && e->ImageNameLength > 0) {
+              wstring wimg(e->ImageNameBuffer, e->ImageNameLength / 2);
+              exeName = wideToUtf8(wimg);
+            } else if (pid == 4) {
+              exeName = "System";
+            }
+
+            if (!exeName.empty()) {
+              string exeLower = toLowerAscii(exeName);
+              if (!ignoreMgr.isIgnored(exeLower)) {
+                TrackedProcess proc;
+                proc.pid = pid;
+                proc.parentPID =
+                    static_cast<DWORD>(e->InheritedFromUniqueProcessId);
+                proc.exeName = exeName;
+                proc.exeLower = exeLower;
+                if (e->CreateTime > 0) {
+                  uint64_t ct = static_cast<uint64_t>(e->CreateTime);
+                  proc.creationTime.dwLowDateTime =
+                      static_cast<DWORD>(ct & 0xFFFFFFFFULL);
+                  proc.creationTime.dwHighDateTime =
+                      static_cast<DWORD>((ct >> 32) & 0xFFFFFFFFULL);
+                  proc.hasCreationTime = true;
+                }
+                snapshot.processes[proc.pid] = move(proc);
+              }
+            }
+          }
+          if (e->NextEntryOffset == 0)
+            break;
+          off += e->NextEntryOffset;
+        }
+        scannedViaNt = true;
+      }
     }
+#endif
 
-    PROCESSENTRY32 pe{};
-    pe.dwSize = sizeof(PROCESSENTRY32);
-
-    if (!Process32First(hSnap, &pe)) {
-      DWORD err = GetLastError();
-      CloseHandle(hSnap);
-      if (err != ERROR_NO_MORE_FILES) {
-        logger.error("Process32First failed with error " + to_string(err));
+    if (!scannedViaNt) {
+      HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+      if (hSnap == INVALID_HANDLE_VALUE) {
+        logger.error("CreateToolhelp32Snapshot failed with error " +
+                     to_string(GetLastError()));
         return snapshot;
       }
-      snapshot.ok = true;
-      return snapshot;
-    }
 
-    do {
-      if (pe.th32ProcessID == 0)
-        continue; // Skip System Idle Process
+      PROCESSENTRY32 pe{};
+      pe.dwSize = sizeof(PROCESSENTRY32);
 
-      string exeName(pe.szExeFile);
-      string exeLower = toLowerAscii(exeName);
-      if (ignoreMgr.isIgnored(exeLower))
-        continue;
-
-      TrackedProcess proc;
-      proc.pid = pe.th32ProcessID;
-      proc.parentPID = pe.th32ParentProcessID;
-      proc.exeName = exeName;
-      proc.exeLower = exeLower;
-
-      HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
-                                    pe.th32ProcessID);
-      if (hProcess != nullptr) {
-        FILETIME creationTime{}, exitTime{}, kernelTime{}, userTime{};
-        if (GetProcessTimes(hProcess, &creationTime, &exitTime, &kernelTime,
-                            &userTime)) {
-          proc.creationTime = creationTime;
-          proc.hasCreationTime = true;
+      if (!Process32First(hSnap, &pe)) {
+        DWORD err = GetLastError();
+        CloseHandle(hSnap);
+        if (err != ERROR_NO_MORE_FILES) {
+          logger.error("Process32First failed with error " + to_string(err));
+          return snapshot;
         }
-        CloseHandle(hProcess);
+        snapshot.ok = true;
+        return snapshot;
       }
 
-      snapshot.processes[proc.pid] = move(proc);
-    } while (Process32Next(hSnap, &pe));
+      do {
+        if (pe.th32ProcessID == 0)
+          continue; // Skip System Idle Process
 
-    CloseHandle(hSnap);
+        string exeName(pe.szExeFile);
+        string exeLower = toLowerAscii(exeName);
+        if (ignoreMgr.isIgnored(exeLower))
+          continue;
+
+        TrackedProcess proc;
+        proc.pid = pe.th32ProcessID;
+        proc.parentPID = pe.th32ParentProcessID;
+        proc.exeName = exeName;
+        proc.exeLower = exeLower;
+
+        HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                      pe.th32ProcessID);
+        if (hProcess != nullptr) {
+          FILETIME creationTime{}, exitTime{}, kernelTime{}, userTime{};
+          if (GetProcessTimes(hProcess, &creationTime, &exitTime, &kernelTime,
+                              &userTime)) {
+            proc.creationTime = creationTime;
+            proc.hasCreationTime = true;
+          }
+          CloseHandle(hProcess);
+        }
+
+        snapshot.processes[proc.pid] = move(proc);
+      } while (Process32Next(hSnap, &pe));
+
+      CloseHandle(hSnap);
+    }
 
     // Group processes into process trees and merge trees of the same app.
     for (auto &entry : snapshot.processes) {
@@ -493,6 +747,22 @@ public:
     HWND fg = GetForegroundWindow();
     if (fg != nullptr) {
       snapshot.foregroundHwnd = reinterpret_cast<uintptr_t>(fg);
+    }
+
+    snapshot.userPresent = isUserPresentNow();
+    if (snapshot.userPresent && fg != nullptr) {
+      HWND rootOwner = GetAncestor(fg, GA_ROOTOWNER);
+      HWND targetHwnd = (rootOwner != nullptr) ? rootOwner : fg;
+      DWORD fgPid = 0;
+      GetWindowThreadProcessId(targetHwnd, &fgPid);
+      if (fgPid != 0 && fgPid != GetCurrentProcessId()) {
+        auto procIt = snapshot.processes.find(fgPid);
+        if (procIt != snapshot.processes.end() &&
+            !isShellSurfaceExe(procIt->second.appKey, targetHwnd)) {
+          snapshot.foregroundAppKey = procIt->second.appKey;
+          snapshot.foregroundAppName = procIt->second.appName;
+        }
+      }
     }
 
     snapshot.ok = true;
@@ -601,6 +871,28 @@ public:
         ON chrome_tabs(hwnd, is_active);
       CREATE INDEX IF NOT EXISTS idx_chrome_tabs_time
         ON chrome_tabs(start_time, end_time);
+
+      CREATE TABLE IF NOT EXISTS app_metadata (
+        app_key TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        exe_path TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS focus_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        app_name TEXT NOT NULL,
+        app_key TEXT NOT NULL,
+        start_time INTEGER NOT NULL,
+        end_time INTEGER,
+        duration INTEGER,
+        is_active INTEGER NOT NULL DEFAULT 1
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_focus_sessions_active
+        ON focus_sessions(is_active);
+      CREATE INDEX IF NOT EXISTS idx_focus_sessions_time
+        ON focus_sessions(app_key, start_time, end_time);
     )";
 
     if (!execSQL(schemaSQL)) {
@@ -678,6 +970,21 @@ public:
       WHERE is_active = 1;
     )";
 
+    const char *recoverFocusSQL = R"(
+      UPDATE focus_sessions
+      SET
+        end_time = MAX(
+          start_time,
+          COALESCE((SELECT last_active_time FROM tracker_state WHERE id = 1), 0)
+        ),
+        duration = MAX(
+          0,
+          COALESCE((SELECT last_active_time FROM tracker_state WHERE id = 1), 0) - start_time
+        ),
+        is_active = 0
+      WHERE is_active = 1;
+    )";
+
     if (!execSQL(recoverUsageSQL)) {
       rollbackTransaction();
       return false;
@@ -696,16 +1003,24 @@ public:
     }
     int recoveredChrome = sqlite3_changes(db_);
 
+    if (!execSQL(recoverFocusSQL)) {
+      rollbackTransaction();
+      return false;
+    }
+    int recoveredFocus = sqlite3_changes(db_);
+
     if (!commitTransaction()) {
       rollbackTransaction();
       return false;
     }
 
-    if (recoveredUsage > 0 || recoveredApps > 0 || recoveredChrome > 0) {
+    if (recoveredUsage > 0 || recoveredApps > 0 || recoveredChrome > 0 ||
+        recoveredFocus > 0) {
       logger_.info("Recovered sessions -> process: " +
                    to_string(recoveredUsage) +
                    ", app: " + to_string(recoveredApps) +
-                   ", chrome_tabs: " + to_string(recoveredChrome));
+                   ", chrome_tabs: " + to_string(recoveredChrome) +
+                   ", focus: " + to_string(recoveredFocus));
     }
     return true;
   }
@@ -741,9 +1056,18 @@ public:
       WHERE is_active = 1;
     )";
 
+    const char *closeFocusSQL = R"(
+      UPDATE focus_sessions
+      SET end_time = MAX(start_time, ?),
+          duration = MAX(0, ? - start_time),
+          is_active = 0
+      WHERE is_active = 1;
+    )";
+
     if (!runCloseAllStmt(closeUsageSQL, now) ||
         !runCloseAllStmt(closeAppSQL, now) ||
-        !runCloseAllStmt(closeChromeSQL, now)) {
+        !runCloseAllStmt(closeChromeSQL, now) ||
+        !runCloseAllStmt(closeFocusSQL, now)) {
       rollbackTransaction();
       return false;
     }
@@ -793,10 +1117,20 @@ public:
       WHERE is_active = 1 AND app_key = ?;
     )";
 
-    StmtGuard usageStmt, appStmt;
+    const char *closeFocusByKeySQL = R"(
+      UPDATE focus_sessions
+      SET end_time = MAX(start_time, ?),
+          duration = MAX(0, ? - start_time),
+          is_active = 0
+      WHERE is_active = 1 AND app_key = ?;
+    )";
+
+    StmtGuard usageStmt, appStmt, focusStmt;
     if (sqlite3_prepare_v2(db_, closeUsageByNameSQL, -1, &usageStmt.stmt,
                            nullptr) != SQLITE_OK ||
         sqlite3_prepare_v2(db_, closeAppByKeySQL, -1, &appStmt.stmt,
+                           nullptr) != SQLITE_OK ||
+        sqlite3_prepare_v2(db_, closeFocusByKeySQL, -1, &focusStmt.stmt,
                            nullptr) != SQLITE_OK) {
       logger_.error("Failed to prepare ignore reconciliation statements: " +
                     string(sqlite3_errmsg(db_)));
@@ -830,6 +1164,19 @@ public:
       }
       sqlite3_reset(appStmt.stmt);
       sqlite3_clear_bindings(appStmt.stmt);
+
+      sqlite3_bind_int64(focusStmt.stmt, 1, now);
+      sqlite3_bind_int64(focusStmt.stmt, 2, now);
+      sqlite3_bind_text(focusStmt.stmt, 3, ignoredKey.c_str(), -1,
+                        SQLITE_TRANSIENT);
+      if (sqlite3_step(focusStmt.stmt) != SQLITE_DONE) {
+        logger_.error("Failed closing ignored focus_sessions: " +
+                      string(sqlite3_errmsg(db_)));
+        rollbackTransaction();
+        return false;
+      }
+      sqlite3_reset(focusStmt.stmt);
+      sqlite3_clear_bindings(focusStmt.stmt);
     }
 
     if (!commitTransaction()) {
@@ -858,8 +1205,47 @@ public:
   bool reconcileScan(const ScanSnapshot &snapshot,
                      unordered_map<DWORD, TrackedProcess> &prevProcesses,
                      unordered_map<string, ActiveAppSession> &activeApps,
-                     unordered_map<uintptr_t, string> &prevChromeTabs) {
+                     unordered_map<uintptr_t, string> &prevChromeTabs,
+                     unordered_map<string, AppMetadataEntry> &appMetaCache,
+                     string &prevFocusAppKey) {
     time_t now = time(nullptr);
+
+    // Resolve friendly display name & exe path once per newly discovered app
+    vector<AppMetadataEntry> newlyResolvedMeta;
+    for (const auto &appEntry : snapshot.applications) {
+      const string &appKey = appEntry.first;
+      auto metaIt = appMetaCache.find(appKey);
+      if (metaIt == appMetaCache.end() || metaIt->second.exePath.empty()) {
+        string foundPath;
+        for (DWORD pid : appEntry.second.pids) {
+          auto pIt = snapshot.processes.find(pid);
+          if (pIt != snapshot.processes.end() && pIt->second.exeLower == appKey) {
+            foundPath = queryExePathByPid(pid);
+            if (!foundPath.empty())
+              break;
+          }
+        }
+        if (foundPath.empty()) {
+          for (DWORD pid : appEntry.second.pids) {
+            foundPath = queryExePathByPid(pid);
+            if (!foundPath.empty())
+              break;
+          }
+        }
+        if (!foundPath.empty() || metaIt == appMetaCache.end()) {
+          string friendly = foundPath.empty()
+                                ? stripExeSuffix(appEntry.second.appName)
+                                : queryFileDescriptionUtf8(foundPath);
+          if (friendly.empty()) {
+            friendly = stripExeSuffix(appEntry.second.appName);
+          }
+          AppMetadataEntry entry{appKey, friendly, foundPath};
+          appMetaCache[appKey] = entry;
+          newlyResolvedMeta.push_back(move(entry));
+        }
+      }
+    }
+
     if (!beginTransaction())
       return false;
 
@@ -905,9 +1291,27 @@ public:
       WHERE hwnd = ? AND is_active = 1;
     )";
 
+    const char *upsertMetaSQL = R"(
+      INSERT OR REPLACE INTO app_metadata
+        (app_key, display_name, exe_path, updated_at)
+      VALUES (?, ?, ?, ?);
+    )";
+    const char *insertFocusSQL = R"(
+      INSERT INTO focus_sessions (app_name, app_key, start_time, is_active)
+      VALUES (?, ?, ?, 1);
+    )";
+    const char *closeFocusSQL = R"(
+      UPDATE focus_sessions
+      SET end_time = MAX(start_time, ?),
+          duration = MAX(0, ? - start_time),
+          is_active = 0
+      WHERE is_active = 1;
+    )";
+
     StmtGuard insertProcStmt, closeProcStmt;
     StmtGuard insertAppStmt, updateAppCountStmt, closeAppStmt;
     StmtGuard insertChromeStmt, closeChromeStmt;
+    StmtGuard upsertMetaStmt, insertFocusStmt, closeFocusStmt;
 
     if (sqlite3_prepare_v2(db_, insertProcSQL, -1, &insertProcStmt.stmt,
                            nullptr) != SQLITE_OK ||
@@ -922,6 +1326,12 @@ public:
         sqlite3_prepare_v2(db_, insertChromeSQL, -1, &insertChromeStmt.stmt,
                            nullptr) != SQLITE_OK ||
         sqlite3_prepare_v2(db_, closeChromeSQL, -1, &closeChromeStmt.stmt,
+                           nullptr) != SQLITE_OK ||
+        sqlite3_prepare_v2(db_, upsertMetaSQL, -1, &upsertMetaStmt.stmt,
+                           nullptr) != SQLITE_OK ||
+        sqlite3_prepare_v2(db_, insertFocusSQL, -1, &insertFocusStmt.stmt,
+                           nullptr) != SQLITE_OK ||
+        sqlite3_prepare_v2(db_, closeFocusSQL, -1, &closeFocusStmt.stmt,
                            nullptr) != SQLITE_OK) {
       logger_.error("Failed to prepare reconcile statements: " +
                     string(sqlite3_errmsg(db_)));
@@ -1029,10 +1439,66 @@ public:
       }
     }
 
+    // 6. Persist newly resolved software metadata (display name & exe path)
+    for (const auto &meta : newlyResolvedMeta) {
+      sqlite3_bind_text(upsertMetaStmt.stmt, 1, meta.appKey.c_str(), -1,
+                        SQLITE_TRANSIENT);
+      sqlite3_bind_text(upsertMetaStmt.stmt, 2, meta.displayName.c_str(), -1,
+                        SQLITE_TRANSIENT);
+      sqlite3_bind_text(upsertMetaStmt.stmt, 3, meta.exePath.c_str(), -1,
+                        SQLITE_TRANSIENT);
+      sqlite3_bind_int64(upsertMetaStmt.stmt, 4, static_cast<sqlite3_int64>(now));
+      if (sqlite3_step(upsertMetaStmt.stmt) != SQLITE_DONE) {
+        logger_.error("Failed upserting app_metadata: " +
+                      string(sqlite3_errmsg(db_)));
+        rollbackTransaction();
+        return false;
+      }
+      sqlite3_reset(upsertMetaStmt.stmt);
+      sqlite3_clear_bindings(upsertMetaStmt.stmt);
+    }
+
+    // 7. Track active foreground focus sessions (paused when AFK unless playing video)
+    string nextFocusKey =
+        snapshot.userPresent ? snapshot.foregroundAppKey : "";
+    bool focusChanged = (nextFocusKey != prevFocusAppKey);
+    if (focusChanged) {
+      if (!prevFocusAppKey.empty()) {
+        sqlite3_bind_int64(closeFocusStmt.stmt, 1, static_cast<sqlite3_int64>(now));
+        sqlite3_bind_int64(closeFocusStmt.stmt, 2, static_cast<sqlite3_int64>(now));
+        if (sqlite3_step(closeFocusStmt.stmt) != SQLITE_DONE) {
+          logger_.error("Failed closing focus_sessions: " +
+                        string(sqlite3_errmsg(db_)));
+          rollbackTransaction();
+          return false;
+        }
+        sqlite3_reset(closeFocusStmt.stmt);
+        sqlite3_clear_bindings(closeFocusStmt.stmt);
+      }
+      if (!nextFocusKey.empty()) {
+        sqlite3_bind_text(insertFocusStmt.stmt, 1,
+                          snapshot.foregroundAppName.c_str(), -1,
+                          SQLITE_TRANSIENT);
+        sqlite3_bind_text(insertFocusStmt.stmt, 2, nextFocusKey.c_str(), -1,
+                          SQLITE_TRANSIENT);
+        sqlite3_bind_int64(insertFocusStmt.stmt, 3, static_cast<sqlite3_int64>(now));
+        if (sqlite3_step(insertFocusStmt.stmt) != SQLITE_DONE) {
+          logger_.error("Failed inserting focus_sessions: " +
+                        string(sqlite3_errmsg(db_)));
+          rollbackTransaction();
+          return false;
+        }
+        sqlite3_reset(insertFocusStmt.stmt);
+        sqlite3_clear_bindings(insertFocusStmt.stmt);
+      }
+    }
+
     if (!commitTransaction()) {
       rollbackTransaction();
       return false;
     }
+
+    prevFocusAppKey = nextFocusKey;
 
     // Commit succeeded: synchronize in-memory state and emit events.
     for (const auto &closed : closedEvents) {
@@ -1372,17 +1838,21 @@ public:
         db_.finalizeAllActiveSessions(activeApps_, lastScanWallTime);
         prevProcesses_.clear();
         prevChromeTabs_.clear();
+        prevFocusAppKey_.clear();
       }
       lastScanWallTime = scanWallNow;
 
       if (ignoreMgr_.reloadIfChanged(logger_)) {
         db_.closeIgnoredActiveSessions(ignoreMgr_.entries(), activeApps_);
+        if (ignoreMgr_.isIgnored(prevFocusAppKey_)) {
+          prevFocusAppKey_.clear();
+        }
       }
 
       ScanSnapshot snapshot = ProcessScanner::scan(ignoreMgr_, logger_);
       if (snapshot.ok) {
         db_.reconcileScan(snapshot, prevProcesses_, activeApps_,
-                          prevChromeTabs_);
+                          prevChromeTabs_, appMetaCache_, prevFocusAppKey_);
 
         time_t now = time(nullptr);
         if (now - lastStatusEmit >= 5) {
@@ -1437,6 +1907,8 @@ private:
   unordered_map<DWORD, TrackedProcess> prevProcesses_;
   unordered_map<string, ActiveAppSession> activeApps_;
   unordered_map<uintptr_t, string> prevChromeTabs_;
+  unordered_map<string, AppMetadataEntry> appMetaCache_;
+  string prevFocusAppKey_;
 };
 
 } // namespace

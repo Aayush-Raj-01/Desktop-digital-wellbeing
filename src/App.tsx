@@ -1,5 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Mail,
+  X,
+} from 'lucide-react'
 import {
   Bar,
   BarChart,
@@ -34,7 +42,15 @@ import type {
   TodayInterval,
 } from './vite-env.d'
 
-type TabId = 'overview' | 'breakdown' | 'chrome' | 'history' | 'sessions' | 'ignored'
+type TabId =
+  | 'overview'
+  | 'breakdown'
+  | 'chrome'
+  | 'history'
+  | 'sessions'
+  | 'ignored'
+  | 'info'
+type ChromeSubTab = 'open' | 'all' | 'recent'
 
 const PIE_COLORS = [
   '#2563eb',
@@ -127,12 +143,71 @@ function computeMergedOpenSeconds(
   return total
 }
 
+function getFriendlyAppName(item: { display_name?: string; app_name: string }): string {
+  const friendly = item.display_name?.trim()
+  if (friendly) return friendly
+  return item.app_name.replace(/\.exe$/i, '')
+}
+
+function AppLogoBadge({
+  iconUrl,
+  name,
+  small = false,
+}: {
+  iconUrl?: string | null
+  name: string
+  small?: boolean
+}) {
+  const cls = small ? 'app-logo app-logo-sm' : 'app-logo'
+  if (iconUrl) {
+    return <img src={iconUrl} alt="" className={cls} loading="lazy" />
+  }
+  const initial = (name.trim()[0] ?? '?').toUpperCase()
+  return (
+    <span
+      className={small ? 'app-logo-fallback app-logo-sm' : 'app-logo-fallback'}
+      aria-hidden="true"
+    >
+      {initial}
+    </span>
+  )
+}
+
+function AppNameCell({
+  name,
+  exeName,
+  iconUrl,
+  isFocused = false,
+}: {
+  name: string
+  exeName: string
+  iconUrl?: string | null
+  isFocused?: boolean
+}) {
+  const exeBase = exeName.replace(/\.exe$/i, '')
+  const showExeSub = exeBase.toLowerCase() !== name.toLowerCase()
+  return (
+    <div className="app-cell">
+      <AppLogoBadge iconUrl={iconUrl} name={name} />
+      <div className="app-cell-text">
+        <div className="app-title-line">
+          <span className="app-name">{name}</span>
+          {isFocused && <span className="focus-pill">Focused</span>}
+        </div>
+        {showExeSub && <span className="app-exe-sub">{exeName}</span>}
+      </div>
+    </div>
+  )
+}
+
 const EMPTY_DASHBOARD: DashboardData = {
   activeApps: [],
   appTotals: [],
   recentSessions: [],
   todayStartSec: 0,
   todayIntervals: [],
+  todayFocusIntervals: [],
+  focusedAppKey: null,
 }
 
 const EMPTY_CHROME_TABS: ChromeTabsData = {
@@ -155,6 +230,8 @@ interface PieSlice {
   value: number
   pct: number
   color: string
+  icon_url?: string | null
+  isGroup?: boolean
 }
 
 const UsagePieChart = memo(function UsagePieChart({
@@ -196,6 +273,8 @@ const UsagePieChart = memo(function UsagePieChart({
 
 function App() {
   const [tab, setTab] = useState<TabId>('overview')
+  const [chromeView, setChromeView] = useState<ChromeSubTab>('open')
+  const [copiedEmail, setCopiedEmail] = useState(false)
   const [status, setStatus] = useState<{ running: boolean; pid: number | null }>({
     running: false,
     pid: null,
@@ -208,6 +287,7 @@ function App() {
   const [dayData, setDayData] = useState<DayData>({
     date: getYesterdayDateStr(),
     totalOpenSeconds: 0,
+    totalFocusSeconds: 0,
     appTotals: [],
     sessions: [],
     chromeTabs: { tabTotals: [], recentTabs: [] },
@@ -312,13 +392,21 @@ function App() {
     )
   }, [dashboard.todayIntervals, dashboard.todayStartSec, nowSec])
 
+  const focusTimeSeconds = useMemo(() => {
+    return computeMergedOpenSeconds(
+      dashboard.todayFocusIntervals ?? [],
+      dashboard.todayStartSec,
+      nowSec,
+    )
+  }, [dashboard.todayFocusIntervals, dashboard.todayStartSec, nowSec])
+
   const activeProcessCount = useMemo(() => {
     return dashboard.activeApps.reduce((sum, app) => sum + app.process_count, 0)
   }, [dashboard.activeApps])
 
   const chartData = useMemo(() => {
     return dashboard.appTotals.slice(0, 16).map((app) => ({
-      name: app.app_name.replace(/\.exe$/i, ''),
+      name: getFriendlyAppName(app),
       minutes: Number((app.total_duration / 60).toFixed(1)),
       avgSessionMinutes: Number(
         (app.total_duration / Math.max(1, app.session_count) / 60).toFixed(1),
@@ -348,11 +436,12 @@ function App() {
       }
     }
 
-    const slices = mainApps.map((app, idx) => ({
-      name: app.app_name.replace(/\.exe$/i, ''),
+    const slices: PieSlice[] = mainApps.map((app, idx) => ({
+      name: getFriendlyAppName(app),
       value: app.total_duration,
       pct: Math.round((app.total_duration / totalSec) * 100),
       color: PIE_COLORS[idx % PIE_COLORS.length],
+      icon_url: app.icon_url ?? null,
     }))
 
     if (lessUsedApps.length > 0) {
@@ -362,6 +451,8 @@ function App() {
         value: restTotal,
         pct: Math.max(1, Math.round((restTotal / totalSec) * 100)),
         color: OTHER_COLOR,
+        icon_url: null,
+        isGroup: true,
       })
     }
 
@@ -370,7 +461,7 @@ function App() {
 
   const historyChartData = useMemo(() => {
     return dayData.appTotals.slice(0, 16).map((app) => ({
-      name: app.app_name.replace(/\.exe$/i, ''),
+      name: getFriendlyAppName(app),
       minutes: Number((app.total_duration / 60).toFixed(1)),
       totalSeconds: app.total_duration,
     }))
@@ -382,7 +473,8 @@ function App() {
     return dashboard.recentSessions.filter(
       (s) =>
         s.app_name.toLowerCase().includes(q) ||
-        s.app_key.toLowerCase().includes(q),
+        s.app_key.toLowerCase().includes(q) ||
+        (s.display_name ?? '').toLowerCase().includes(q),
     )
   }, [dashboard.recentSessions, search])
 
@@ -421,6 +513,20 @@ function App() {
     await refreshAll()
   }
 
+  const handleOpenExternal = (url: string) => {
+    void window.traceTime.openExternal(url)
+  }
+
+  const handleCopyEmail = async () => {
+    try {
+      await navigator.clipboard.writeText('aush110804@gmail.com')
+      setCopiedEmail(true)
+      setTimeout(() => setCopiedEmail(false), 2000)
+    } catch {
+      handleOpenExternal('mailto:aush110804@gmail.com')
+    }
+  }
+
   const todayDateStr = toLocalDateInputValue(new Date())
 
   const bentoCards = useMemo<MagicBentoCardItem[]>(() => {
@@ -434,14 +540,14 @@ function App() {
         id: 'today-open',
         label: 'Total Time Opened Today',
         value: formatDuration(activeTimeSeconds),
-        description: `${dashboard.activeApps.length} active apps right now`,
+        description: `Focused ${formatDuration(focusTimeSeconds)} · ${dashboard.activeApps.length} active right now`,
         icon: Clock01Icon,
         colSpan: 2,
       },
       {
         id: 'top-app',
         label: 'Top App Today',
-        value: topApp ? topApp.app_name.replace(/\.exe$/i, '') : '—',
+        value: topApp ? getFriendlyAppName(topApp) : '—',
         description: topApp
           ? `${formatDuration(topApp.total_duration)} (${topShare})`
           : 'No usage recorded today yet',
@@ -477,6 +583,7 @@ function App() {
   }, [
     activeProcessCount,
     activeTimeSeconds,
+    focusTimeSeconds,
     chromeTabs.activeTabs,
     dashboard.activeApps.length,
     dashboard.appTotals,
@@ -644,6 +751,18 @@ function App() {
           <label className="cir-tabs__t" htmlFor="cir-tab-ignored">
             Ignored ({ignored.length})
           </label>
+
+          <input
+            className="cir-tabs__r"
+            type="radio"
+            name="cir-nav-tab"
+            id="cir-tab-info"
+            checked={tab === 'info'}
+            onChange={() => setTab('info')}
+          />
+          <label className="cir-tabs__t" htmlFor="cir-tab-info">
+            Info
+          </label>
         </div>
       </nav>
 
@@ -761,27 +880,37 @@ function App() {
                 <div className="empty-state">No active applications.</div>
               ) : (
                 <div className="active-list">
-                  {dashboard.activeApps.map((app) => (
-                    <div className="active-row" key={app.id}>
-                      <div>
-                        <div className="app-name">{app.app_name}</div>
-                        <div className="app-meta">
-                          Started {formatTime(app.start_time)} &middot;{' '}
-                          {app.process_count}{' '}
-                          {app.process_count === 1 ? 'proc' : 'procs'}
+                  {dashboard.activeApps.map((app) => {
+                    const friendly = getFriendlyAppName(app)
+                    const isFocused = dashboard.focusedAppKey === app.app_key
+                    return (
+                      <div className="active-row" key={app.id}>
+                        <div className="active-row-left">
+                          <AppLogoBadge iconUrl={app.icon_url} name={friendly} />
+                          <div>
+                            <div className="app-title-line">
+                              <span className="app-name">{friendly}</span>
+                              {isFocused && <span className="focus-pill">Focused</span>}
+                            </div>
+                            <div className="app-meta">
+                              Started {formatTime(app.start_time)} &middot;{' '}
+                              {app.process_count}{' '}
+                              {app.process_count === 1 ? 'proc' : 'procs'}
+                            </div>
+                          </div>
                         </div>
+                        <span className="duration-mono">
+                          {formatDuration(
+                            Math.max(
+                              0,
+                              nowSec -
+                              Math.max(dashboard.todayStartSec, app.start_time),
+                            ),
+                          )}
+                        </span>
                       </div>
-                      <span className="duration-mono">
-                        {formatDuration(
-                          Math.max(
-                            0,
-                            nowSec -
-                            Math.max(dashboard.todayStartSec, app.start_time),
-                          ),
-                        )}
-                      </span>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </section>
@@ -801,13 +930,21 @@ function App() {
                       <th>Application</th>
                       <th>Status</th>
                       <th>Sessions</th>
+                      <th>Focus</th>
                       <th>Total Time</th>
                     </tr>
                   </thead>
                   <tbody>
                     {dashboard.appTotals.map((row) => (
                       <tr key={row.app_key}>
-                        <td>{row.app_name}</td>
+                        <td>
+                          <AppNameCell
+                            name={getFriendlyAppName(row)}
+                            exeName={row.app_name}
+                            iconUrl={row.icon_url}
+                            isFocused={dashboard.focusedAppKey === row.app_key}
+                          />
+                        </td>
                         <td>
                           <span
                             className={`state-tag ${row.is_active ? 'live' : 'idle'}`}
@@ -816,6 +953,7 @@ function App() {
                           </span>
                         </td>
                         <td>{row.session_count}</td>
+                        <td>{formatDuration(row.focus_duration ?? 0)}</td>
                         <td>{formatDuration(row.total_duration)}</td>
                       </tr>
                     ))}
@@ -864,6 +1002,13 @@ function App() {
                         className="legend-swatch"
                         style={{ backgroundColor: slice.color }}
                       />
+                      {!slice.isGroup && (
+                        <AppLogoBadge
+                          iconUrl={slice.icon_url}
+                          name={slice.name}
+                          small
+                        />
+                      )}
                       <span className="app-name">{slice.name}</span>
                     </div>
                     <div className="legend-right">
@@ -885,7 +1030,11 @@ function App() {
                 <div className="active-list">
                   {pieBreakdown.lessUsedApps.map((app) => (
                     <div className="active-row" key={app.app_key}>
-                      <span className="app-name">{app.app_name}</span>
+                      <AppNameCell
+                        name={getFriendlyAppName(app)}
+                        exeName={app.app_name}
+                        iconUrl={app.icon_url}
+                      />
                       <span className="duration-mono">
                         {formatDuration(app.total_duration)}
                       </span>
@@ -900,139 +1049,190 @@ function App() {
 
       {tab === 'chrome' && (
         <>
-          <section className="panel">
-            <div className="panel-header">
-              <h2>Open Chrome Tabs Now</h2>
-              <span className="subtle">
-                Tracks active tab per open Chrome window
-              </span>
+          <div className="chrome-subbar">
+            <div className="sub-switcher" role="tablist" aria-label="Chrome tabs view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={chromeView === 'open'}
+                className={`sub-switch-btn ${chromeView === 'open' ? 'active' : ''}`}
+                onClick={() => setChromeView('open')}
+              >
+                Open Now
+                <span className="sub-switch-count">
+                  {chromeTabs.activeTabs.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={chromeView === 'all'}
+                className={`sub-switch-btn ${chromeView === 'all' ? 'active' : ''}`}
+                onClick={() => setChromeView('all')}
+              >
+                All Today
+                <span className="sub-switch-count">
+                  {chromeTabs.tabTotals.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={chromeView === 'recent'}
+                className={`sub-switch-btn ${chromeView === 'recent' ? 'active' : ''}`}
+                onClick={() => setChromeView('recent')}
+              >
+                Recent
+                <span className="sub-switch-count">
+                  {chromeTabs.recentTabs.length}
+                </span>
+              </button>
             </div>
-            {chromeTabs.activeTabs.length === 0 ? (
-              <div className="empty-state">
-                No open Chrome windows detected right now.
+            <span className="subtle">
+              Tracks active tab per open Chrome window
+            </span>
+          </div>
+
+          {chromeView === 'open' && (
+            <section className="panel">
+              <div className="panel-header">
+                <h2>Open Chrome Tabs Now</h2>
+                <span className="subtle">
+                  {chromeTabs.activeTabs.length} open
+                </span>
               </div>
-            ) : (
-              <div className="active-list">
-                {chromeTabs.activeTabs.map((ct) => (
-                  <div className="active-row" key={ct.id}>
-                    <div className="chrome-row-main">
-                      <div className="app-name chrome-row-title" title={ct.title}>
-                        {ct.title}
+              {chromeTabs.activeTabs.length === 0 ? (
+                <div className="empty-state">
+                  No open Chrome windows detected right now.
+                </div>
+              ) : (
+                <div className="active-list">
+                  {chromeTabs.activeTabs.map((ct) => (
+                    <div className="active-row" key={ct.id}>
+                      <div className="chrome-row-main">
+                        <div className="app-name chrome-row-title" title={ct.title}>
+                          {ct.title}
+                        </div>
+                        <div className="app-meta">
+                          Opened {formatTime(ct.start_time)}
+                        </div>
                       </div>
-                      <div className="app-meta">
-                        Opened {formatTime(ct.start_time)}
-                      </div>
+                      <span className="duration-mono" style={{ flexShrink: 0 }}>
+                        {formatDuration(
+                          Math.max(
+                            0,
+                            nowSec -
+                              Math.max(chromeTabs.todayStartSec, ct.start_time),
+                          ),
+                        )}
+                      </span>
                     </div>
-                    <span className="duration-mono" style={{ flexShrink: 0 }}>
-                      {formatDuration(
-                        Math.max(
-                          0,
-                          nowSec -
-                          Math.max(chromeTabs.todayStartSec, ct.start_time),
-                        ),
-                      )}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
-          <section className="panel">
-            <div className="panel-header">
-              <h2>Chrome Tabs Today (By Total Time)</h2>
-              <span className="subtle">{chromeTabs.tabTotals.length} tabs</span>
-            </div>
-            {chromeTabs.tabTotals.length === 0 ? (
-              <div className="empty-state">No Chrome tab usage recorded today yet.</div>
-            ) : (
-              <div className="table-wrap">
-                <table className="chrome-table">
-                  <thead>
-                    <tr>
-                      <th>Tab Title</th>
-                      <th className="chrome-col-status">Status</th>
-                      <th className="chrome-col-switches">Switches</th>
-                      <th className="chrome-col-duration">Total Time</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {chromeTabs.tabTotals.map((row) => (
-                      <tr key={row.title}>
-                        <td className="chrome-title-cell" title={row.title}>
-                          {row.title}
-                        </td>
-                        <td>
-                          <span
-                            className={`state-tag ${row.is_active ? 'live' : 'idle'}`}
-                          >
-                            {row.is_active ? 'Open' : 'Closed'}
-                          </span>
-                        </td>
-                        <td>{row.visits}</td>
-                        <td>{formatDuration(row.total_duration)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          {chromeView === 'all' && (
+            <section className="panel">
+              <div className="panel-header">
+                <h2>Chrome Tabs Today (By Total Time)</h2>
+                <span className="subtle">{chromeTabs.tabTotals.length} tabs</span>
               </div>
-            )}
-          </section>
+              {chromeTabs.tabTotals.length === 0 ? (
+                <div className="empty-state">No Chrome tab usage recorded today yet.</div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="chrome-table">
+                    <thead>
+                      <tr>
+                        <th>Tab Title</th>
+                        <th className="chrome-col-status">Status</th>
+                        <th className="chrome-col-switches">Switches</th>
+                        <th className="chrome-col-duration">Total Time</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {chromeTabs.tabTotals.map((row) => (
+                        <tr key={row.title}>
+                          <td className="chrome-title-cell" title={row.title}>
+                            {row.title}
+                          </td>
+                          <td>
+                            <span
+                              className={`state-tag ${row.is_active ? 'live' : 'idle'}`}
+                            >
+                              {row.is_active ? 'Open' : 'Closed'}
+                            </span>
+                          </td>
+                          <td>{row.visits}</td>
+                          <td>{formatDuration(row.total_duration)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
 
-          <section className="panel">
-            <div className="panel-header">
-              <h2>Recent Tab Switches (Today)</h2>
-            </div>
-            {chromeTabs.recentTabs.length === 0 ? (
-              <div className="empty-state">No tab switches recorded today yet.</div>
-            ) : (
-              <div className="table-wrap">
-                <table className="chrome-table">
-                  <thead>
-                    <tr>
-                      <th>Tab Title</th>
-                      <th className="chrome-col-status">Status</th>
-                      <th className="chrome-col-clock">Started</th>
-                      <th className="chrome-col-clock">Ended</th>
-                      <th className="chrome-col-duration">Duration</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {chromeTabs.recentTabs.map((t) => (
-                      <tr key={t.id}>
-                        <td className="chrome-title-cell" title={t.title}>
-                          {t.title}
-                        </td>
-                        <td>
-                          <span
-                            className={`state-tag ${t.is_active ? 'live' : 'idle'}`}
-                          >
-                            {t.is_active ? 'Open' : 'Closed'}
-                          </span>
-                        </td>
-                        <td>{formatTime(t.start_time)}</td>
-                        <td>{formatTime(t.end_time)}</td>
-                        <td>
-                          {formatDuration(
-                            t.is_active
-                              ? Math.max(
-                                0,
-                                nowSec -
-                                Math.max(
-                                  chromeTabs.todayStartSec,
-                                  t.start_time,
-                                ),
-                              )
-                              : t.duration,
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          {chromeView === 'recent' && (
+            <section className="panel">
+              <div className="panel-header">
+                <h2>Recent Tab Switches (Today)</h2>
+                <span className="subtle">{chromeTabs.recentTabs.length} switches</span>
               </div>
-            )}
-          </section>
+              {chromeTabs.recentTabs.length === 0 ? (
+                <div className="empty-state">No tab switches recorded today yet.</div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="chrome-table">
+                    <thead>
+                      <tr>
+                        <th>Tab Title</th>
+                        <th className="chrome-col-status">Status</th>
+                        <th className="chrome-col-clock">Started</th>
+                        <th className="chrome-col-clock">Ended</th>
+                        <th className="chrome-col-duration">Duration</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {chromeTabs.recentTabs.map((t) => (
+                        <tr key={t.id}>
+                          <td className="chrome-title-cell" title={t.title}>
+                            {t.title}
+                          </td>
+                          <td>
+                            <span
+                              className={`state-tag ${t.is_active ? 'live' : 'idle'}`}
+                            >
+                              {t.is_active ? 'Open' : 'Closed'}
+                            </span>
+                          </td>
+                          <td>{formatTime(t.start_time)}</td>
+                          <td>{formatTime(t.end_time)}</td>
+                          <td>
+                            {formatDuration(
+                              t.is_active
+                                ? Math.max(
+                                    0,
+                                    nowSec -
+                                      Math.max(
+                                        chromeTabs.todayStartSec,
+                                        t.start_time,
+                                      ),
+                                  )
+                                : t.duration,
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
         </>
       )}
 
@@ -1356,6 +1556,12 @@ function App() {
               </div>
             </div>
             <div className="summary-item">
+              <div className="summary-label">Active Focus ({dayData.date})</div>
+              <div className="summary-value">
+                {formatDuration(dayData.totalFocusSeconds ?? 0)}
+              </div>
+            </div>
+            <div className="summary-item">
               <div className="summary-label">Apps Used</div>
               <div className="summary-value">{dayData.appTotals.length}</div>
             </div>
@@ -1433,14 +1639,22 @@ function App() {
                       <tr>
                         <th>Application</th>
                         <th>Sessions</th>
+                        <th>Focus</th>
                         <th>Time</th>
                       </tr>
                     </thead>
                     <tbody>
                       {dayData.appTotals.map((row) => (
                         <tr key={row.app_key}>
-                          <td>{row.app_name}</td>
+                          <td>
+                            <AppNameCell
+                              name={getFriendlyAppName(row)}
+                              exeName={row.app_name}
+                              iconUrl={row.icon_url}
+                            />
+                          </td>
                           <td>{row.session_count}</td>
+                          <td>{formatDuration(row.focus_duration ?? 0)}</td>
                           <td>{formatDuration(row.total_duration)}</td>
                         </tr>
                       ))}
@@ -1520,7 +1734,14 @@ function App() {
                 <tbody>
                   {filteredSessions.map((s) => (
                     <tr key={s.id}>
-                      <td>{s.app_name}</td>
+                      <td>
+                        <AppNameCell
+                          name={getFriendlyAppName(s)}
+                          exeName={s.app_name}
+                          iconUrl={s.icon_url}
+                          isFocused={dashboard.focusedAppKey === s.app_key && s.is_active === 1}
+                        />
+                      </td>
                       <td>
                         <span
                           className={`state-tag ${s.is_active ? 'live' : 'idle'}`}
@@ -1589,6 +1810,152 @@ function App() {
             </div>
           )}
         </section>
+      )}
+
+      {tab === 'info' && (
+        <div className="info-page">
+          <section className="panel info-hero">
+            <div className="info-hero-main">
+              <img
+                src="./icon.png"
+                alt="TraceTime logo"
+                width={52}
+                height={52}
+                style={{ objectFit: 'contain', flexShrink: 0 }}
+              />
+              <div>
+                <h2>TraceTime &mdash; Info &amp; Contact</h2>
+                <p className="info-hero-desc">
+                  Built by Aayush Raj for lightweight, local-first Windows screen
+                  time tracking. Found a bug, missing detection, or have a
+                  feature request? Reach out directly using any option below.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                handleOpenExternal(
+                  'https://github.com/Aayush-Raj-01/Desktop-digital-wellbeing/issues',
+                )
+              }
+            >
+              GitHub Issues
+              <ExternalLink size={14} />
+            </button>
+          </section>
+
+          <div className="info-contact-grid">
+            <section className="panel info-card">
+              <div className="info-card-head">
+                <span className="info-badge info-badge-insta" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+                    <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                    <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+                  </svg>
+                </span>
+                <div>
+                  <h3>Instagram</h3>
+                  <span className="subtle">@rashmalaiog</span>
+                </div>
+              </div>
+              <p className="info-card-body">
+                Send a DM for quick feedback, questions, or UI suggestions.
+              </p>
+              <div className="info-card-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() =>
+                    handleOpenExternal('https://www.instagram.com/rashmalaiog/')
+                  }
+                >
+                  Open Instagram
+                  <ExternalLink size={14} />
+                </button>
+              </div>
+            </section>
+
+            <section className="panel info-card">
+              <div className="info-card-head">
+                <span className="info-badge info-badge-mail" aria-hidden="true">
+                  <Mail size={18} />
+                </span>
+                <div>
+                  <h3>Email</h3>
+                  <span className="subtle">aush110804@gmail.com</span>
+                </div>
+              </div>
+              <p className="info-card-body">
+                Best for detailed bug reports, screenshots, or attaching logs.
+              </p>
+              <div className="info-card-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() =>
+                    handleOpenExternal('mailto:aush110804@gmail.com')
+                  }
+                >
+                  Send Email
+                  <ExternalLink size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleCopyEmail()}
+                >
+                  {copiedEmail ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedEmail ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+            </section>
+
+            <section className="panel info-card">
+              <div className="info-card-head">
+                <span className="info-badge info-badge-linkedin" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z" />
+                    <rect x="2" y="9" width="4" height="12" />
+                    <circle cx="4" cy="4" r="2" />
+                  </svg>
+                </span>
+                <div>
+                  <h3>LinkedIn</h3>
+                  <span className="subtle">in/aayush-raj-a70a63272</span>
+                </div>
+              </div>
+              <p className="info-card-body">
+                Connect or message for feedback, collaboration, or updates.
+              </p>
+              <div className="info-card-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() =>
+                    handleOpenExternal(
+                      'https://www.linkedin.com/in/aayush-raj-a70a63272/',
+                    )
+                  }
+                >
+                  Open LinkedIn
+                  <ExternalLink size={14} />
+                </button>
+              </div>
+            </section>
+          </div>
+
+          <section className="panel info-note">
+            <h3>When Reporting an Issue</h3>
+            <p className="info-card-body">
+              Include what happened, your Windows version, and (if relevant) the
+              tracker log stored locally at <code>%APPDATA%\TraceTime\tracker.log</code>.
+              All tracked usage stays privately on your device inside SQLite.
+            </p>
+          </section>
+        </div>
       )}
     </div>
   )

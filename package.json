@@ -1,12 +1,13 @@
 {
   "name": "tracker",
   "private": true,
-  "version": "0.2.5",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "start": "electron .",
     "build": "tsc && vite build && electron-builder --win nsis",
+    "release": "tsc && vite build && electron-builder --win nsis -p always",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview"
   },

@@ -4,6 +4,8 @@ export interface ActiveAppRow {
   id: number
   app_name: string
   app_key: string
+  display_name?: string
+  icon_url?: string | null
   start_time: number
   process_count: number
 }
@@ -11,8 +13,11 @@ export interface ActiveAppRow {
 export interface AppTotalRow {
   app_key: string
   app_name: string
+  display_name?: string
+  icon_url?: string | null
   session_count: number
   total_duration: number
+  focus_duration?: number
   is_active: number
 }
 
@@ -20,6 +25,8 @@ export interface SessionRow {
   id: number
   app_name: string
   app_key: string
+  display_name?: string
+  icon_url?: string | null
   start_time: number
   end_time: number | null
   duration: number | null
@@ -39,18 +46,24 @@ export interface DashboardData {
   recentSessions: SessionRow[]
   todayStartSec: number
   todayIntervals: TodayInterval[]
+  todayFocusIntervals?: TodayInterval[]
+  focusedAppKey?: string | null
 }
 
 export interface DayAppTotalRow {
   app_key: string
   app_name: string
+  display_name?: string
+  icon_url?: string | null
   session_count: number
   total_duration: number
+  focus_duration?: number
 }
 
 export interface DayData {
   date: string
   totalOpenSeconds: number
+  totalFocusSeconds?: number
   appTotals: DayAppTotalRow[]
   sessions: SessionRow[]
   chromeTabs: {
@@ -133,6 +146,7 @@ declare global {
       saveIgnoredProcesses: (entries: string[]) => Promise<string[]>
       getUpdateReady: () => Promise<string | null>
       restartAndUpdate: () => Promise<void>
+      openExternal: (url: string) => Promise<void>
       onUpdateReady: (callback: (version: string) => void) => () => void
       onTrackerEvent: (callback: (event: Record<string, unknown>) => void) => () => void
       onStatusChanged: (callback: (status: { running: boolean; code?: number }) => void) => () => void

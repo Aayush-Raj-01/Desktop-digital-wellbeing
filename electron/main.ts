@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, powerMonitor } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, powerMonitor, shell } from 'electron'
 import { ChildProcessWithoutNullStreams ,execFile,spawn } from 'node:child_process'
 import fs from 'node:fs'
 import {promisify} from 'node:util'
@@ -285,6 +285,22 @@ function createWindow() {
   })
   win.setMenu(null)
 
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url)
+      if (
+        parsed.protocol === 'https:' ||
+        parsed.protocol === 'http:' ||
+        parsed.protocol === 'mailto:'
+      ) {
+        void shell.openExternal(url)
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return { action: 'deny' }
+  })
+
   const splashShownAt = Date.now()
   win.once('ready-to-show', () => {
     const elapsed = Date.now() - splashShownAt
@@ -364,6 +380,66 @@ interface DayAppRow {
   process_count: number
 }
 
+interface AppMetadataRow {
+  app_key: string
+  display_name: string
+  exe_path: string
+}
+
+interface FocusRow {
+  app_key: string
+  start_time: number
+  end_time: number | null
+  is_active: number
+}
+
+interface ResolvedAppMeta {
+  display_name: string
+  exe_path: string
+  icon_url: string | null
+}
+
+const appIconCache = new Map<string, string | null>()
+
+async function getAppIconDataUrl(exePath: string): Promise<string | null> {
+  if (!exePath) return null
+  if (appIconCache.has(exePath)) {
+    return appIconCache.get(exePath) ?? null
+  }
+  try {
+    if (!fs.existsSync(exePath)) {
+      appIconCache.set(exePath, null)
+      return null
+    }
+    const img = await app.getFileIcon(exePath, { size: 'normal' })
+    const url = img.isEmpty() ? null : img.toDataURL()
+    appIconCache.set(exePath, url)
+    return url
+  } catch {
+    appIconCache.set(exePath, null)
+    return null
+  }
+}
+
+async function loadResolvedAppMetaMap(): Promise<Map<string, ResolvedAppMeta>> {
+  const rows = await runSqliteJson<AppMetadataRow>(`
+    SELECT app_key, display_name, exe_path
+    FROM app_metadata;
+  `)
+  const map = new Map<string, ResolvedAppMeta>()
+  await Promise.all(
+    rows.map(async (row) => {
+      const icon_url = await getAppIconDataUrl(row.exe_path)
+      map.set(row.app_key, {
+        display_name: row.display_name,
+        exe_path: row.exe_path,
+        icon_url,
+      })
+    }),
+  )
+  return map
+}
+
 function mergeIntervalsSeconds(intervals: Array<[number, number]>): number {
   if (intervals.length === 0) return 0
   intervals.sort((a, b) => a[0] - b[0])
@@ -386,13 +462,22 @@ function mergeIntervalsSeconds(intervals: Array<[number, number]>): number {
 
 async function computeDayStats(dayStartSec: number, dayEndSec: number) {
   const nowSec = Math.floor(Date.now() / 1000)
-  const rows = await runSqliteJson<DayAppRow>(`
-    SELECT id, app_name, app_key, start_time, end_time, is_active, process_count
-    FROM app_sessions
-    WHERE start_time < ${dayEndSec}
-      AND (is_active = 1 OR end_time > ${dayStartSec})
-    ORDER BY start_time DESC;
-  `)
+  const [rows, focusRows, metaMap] = await Promise.all([
+    runSqliteJson<DayAppRow>(`
+      SELECT id, app_name, app_key, start_time, end_time, is_active, process_count
+      FROM app_sessions
+      WHERE start_time < ${dayEndSec}
+        AND (is_active = 1 OR end_time > ${dayStartSec})
+      ORDER BY start_time DESC;
+    `),
+    runSqliteJson<FocusRow>(`
+      SELECT app_key, start_time, end_time, is_active
+      FROM focus_sessions
+      WHERE start_time < ${dayEndSec}
+        AND (is_active = 1 OR end_time > ${dayStartSec});
+    `),
+    loadResolvedAppMetaMap(),
+  ])
 
   const allIntervals: Array<[number, number]> = []
   const appMap = new Map<
@@ -431,24 +516,49 @@ async function computeDayStats(dayStartSec: number, dayEndSec: number) {
       })
     }
 
+    const meta = metaMap.get(row.app_key)
     return {
       ...row,
+      display_name: meta?.display_name ?? row.app_name.replace(/\.exe$/i, ''),
+      icon_url: meta?.icon_url ?? null,
       duration: dur,
     }
   })
 
+  const allFocusIntervals: Array<[number, number]> = []
+  const focusByKeyIntervals = new Map<string, Array<[number, number]>>()
+  for (const f of focusRows) {
+    const rawEnd = f.is_active ? nowSec : (f.end_time ?? f.start_time)
+    const clampedStart = Math.max(dayStartSec, f.start_time)
+    const clampedEnd = Math.min(dayEndSec, nowSec, rawEnd)
+    if (clampedEnd > clampedStart) {
+      allFocusIntervals.push([clampedStart, clampedEnd])
+      const list = focusByKeyIntervals.get(f.app_key)
+      if (list) list.push([clampedStart, clampedEnd])
+      else focusByKeyIntervals.set(f.app_key, [[clampedStart, clampedEnd]])
+    }
+  }
+
   const totalOpenSeconds = mergeIntervalsSeconds(allIntervals)
+  const totalFocusSeconds = mergeIntervalsSeconds(allFocusIntervals)
   const appTotals = Array.from(appMap.values())
-    .map((entry) => ({
-      app_key: entry.app_key,
-      app_name: entry.app_name,
-      session_count: entry.session_count,
-      total_duration: mergeIntervalsSeconds(entry.intervals),
-      is_active: entry.is_active,
-    }))
+    .map((entry) => {
+      const meta = metaMap.get(entry.app_key)
+      const fList = focusByKeyIntervals.get(entry.app_key)
+      return {
+        app_key: entry.app_key,
+        app_name: entry.app_name,
+        display_name: meta?.display_name ?? entry.app_name.replace(/\.exe$/i, ''),
+        icon_url: meta?.icon_url ?? null,
+        session_count: entry.session_count,
+        total_duration: mergeIntervalsSeconds(entry.intervals),
+        focus_duration: fList ? mergeIntervalsSeconds(fList) : 0,
+        is_active: entry.is_active,
+      }
+    })
     .sort((a, b) => b.total_duration - a.total_duration)
 
-  return { totalOpenSeconds, appTotals, sessions }
+  return { totalOpenSeconds, totalFocusSeconds, appTotals, sessions, metaMap }
 }
 
 const gotTheLock = app.requestSingleInstanceLock()
@@ -554,29 +664,73 @@ app.whenReady().then(() => {
     const todayEndSec = todayStartSec + 86400
 
     try {
-      const activeApps = await runSqliteJson(`
-        SELECT id, app_name, app_key, start_time, process_count
-        FROM app_sessions
-        WHERE is_active = 1
-        ORDER BY start_time DESC;
-      `)
-      const todayStats = await computeDayStats(todayStartSec, todayEndSec)
-      const recentSessions = await runSqliteJson(`
-        SELECT id, app_name, app_key, start_time, end_time, duration, is_active, process_count
-        FROM app_sessions
-        ORDER BY start_time DESC
-        LIMIT 50;
-      `)
-      const todayIntervals = await runSqliteJson<{
-        start_time: number
-        end_time: number | null
-        is_active: number
-      }>(`
-        SELECT start_time, end_time, is_active
-        FROM app_sessions
-        WHERE start_time < ${todayEndSec}
-          AND (is_active = 1 OR end_time > ${todayStartSec});
-      `)
+      const [
+        rawActiveApps,
+        todayStats,
+        rawRecentSessions,
+        todayIntervals,
+        todayFocusIntervals,
+        activeFocusRows,
+      ] = await Promise.all([
+        runSqliteJson<DayAppRow>(`
+          SELECT id, app_name, app_key, start_time, process_count
+          FROM app_sessions
+          WHERE is_active = 1
+          ORDER BY start_time DESC;
+        `),
+        computeDayStats(todayStartSec, todayEndSec),
+        runSqliteJson<DayAppRow & { end_time: number | null; duration: number | null }>(`
+          SELECT id, app_name, app_key, start_time, end_time, duration, is_active, process_count
+          FROM app_sessions
+          ORDER BY start_time DESC
+          LIMIT 50;
+        `),
+        runSqliteJson<{
+          start_time: number
+          end_time: number | null
+          is_active: number
+        }>(`
+          SELECT start_time, end_time, is_active
+          FROM app_sessions
+          WHERE start_time < ${todayEndSec}
+            AND (is_active = 1 OR end_time > ${todayStartSec});
+        `),
+        runSqliteJson<{
+          start_time: number
+          end_time: number | null
+          is_active: number
+        }>(`
+          SELECT start_time, end_time, is_active
+          FROM focus_sessions
+          WHERE start_time < ${todayEndSec}
+            AND (is_active = 1 OR end_time > ${todayStartSec});
+        `),
+        runSqliteJson<{ app_key: string }>(`
+          SELECT app_key
+          FROM focus_sessions
+          WHERE is_active = 1
+          ORDER BY start_time DESC
+          LIMIT 1;
+        `),
+      ])
+
+      const activeApps = rawActiveApps.map((a) => {
+        const meta = todayStats.metaMap.get(a.app_key)
+        return {
+          ...a,
+          display_name: meta?.display_name ?? a.app_name.replace(/\.exe$/i, ''),
+          icon_url: meta?.icon_url ?? null,
+        }
+      })
+
+      const recentSessions = rawRecentSessions.map((s) => {
+        const meta = todayStats.metaMap.get(s.app_key)
+        return {
+          ...s,
+          display_name: meta?.display_name ?? s.app_name.replace(/\.exe$/i, ''),
+          icon_url: meta?.icon_url ?? null,
+        }
+      })
 
       const result = {
         activeApps,
@@ -584,6 +738,8 @@ app.whenReady().then(() => {
         recentSessions,
         todayStartSec,
         todayIntervals,
+        todayFocusIntervals,
+        focusedAppKey: activeFocusRows[0]?.app_key ?? null,
       }
       lastGoodDashboard = result
       return result
@@ -596,6 +752,8 @@ app.whenReady().then(() => {
         recentSessions: [],
         todayStartSec,
         todayIntervals: [],
+        todayFocusIntervals: [],
+        focusedAppKey: null,
       }
     }
   })
@@ -606,6 +764,7 @@ app.whenReady().then(() => {
       return {
         date: dateStr,
         totalOpenSeconds: 0,
+        totalFocusSeconds: 0,
         appTotals: [],
         sessions: [],
         chromeTabs: { tabTotals: [], recentTabs: [] },
@@ -624,7 +783,10 @@ app.whenReady().then(() => {
     ])
     return {
       date: dateStr,
-      ...stats,
+      totalOpenSeconds: stats.totalOpenSeconds,
+      totalFocusSeconds: stats.totalFocusSeconds,
+      appTotals: stats.appTotals,
+      sessions: stats.sessions,
       chromeTabs: {
         tabTotals: chromeStats.tabTotals,
         recentTabs: chromeStats.recentTabs,
@@ -883,6 +1045,22 @@ app.whenReady().then(() => {
     fs.writeFileSync(tmpPath, normalized.join('\r\n') + '\r\n', 'utf8')
     fs.renameSync(tmpPath, ignorePath)
     return normalized
+  })
+
+  ipcMain.handle('app:open-external', async (_event, url: string) => {
+    if (typeof url !== 'string') return
+    try {
+      const parsed = new URL(url)
+      if (
+        parsed.protocol === 'https:' ||
+        parsed.protocol === 'http:' ||
+        parsed.protocol === 'mailto:'
+      ) {
+        await shell.openExternal(url)
+      }
+    } catch {
+      // ignore malformed URL
+    }
   })
   
   if (!process.argv.includes('--hidden')) {

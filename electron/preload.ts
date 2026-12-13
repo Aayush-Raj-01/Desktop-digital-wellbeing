@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('traceTime', {
   saveIgnoredProcesses: (entries: string[]) => ipcRenderer.invoke('ignore:save', entries),
   getUpdateReady: () => ipcRenderer.invoke('app:get-update-ready'),
   restartAndUpdate: () => ipcRenderer.invoke('app:restart-and-update'),
+  openExternal: (url: string) => ipcRenderer.invoke('app:open-external', url),
   onUpdateReady: (callback: (version: string) => void) => {
     const listener = (_: unknown, version: string) => callback(version)
     ipcRenderer.on('app:update-ready', listener)
