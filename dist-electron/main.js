@@ -1,4 +1,4 @@
-import qt, { app as ae, BrowserWindow as $o, powerMonitor as Xs, ipcMain as Ue, shell as Ql, nativeImage as Ks, Tray as bd, Menu as Cd } from "electron";
+import qt, { app as re, BrowserWindow as $o, powerMonitor as Xs, ipcMain as Ue, shell as Ql, nativeImage as Ks, Tray as bd, Menu as Cd } from "electron";
 import { execFile as $d, spawn as Rd } from "node:child_process";
 import Ie from "node:fs";
 import { promisify as Od } from "node:util";
@@ -9,7 +9,7 @@ import Dd from "constants";
 import or from "stream";
 import zo from "util";
 import Zl from "assert";
-import re from "path";
+import ie from "path";
 import ci from "child_process";
 import ec from "events";
 import sr from "crypto";
@@ -296,7 +296,7 @@ function Hd(e) {
     Object.defineProperty(t, n, Object.getOwnPropertyDescriptor(e, n));
   }), t;
 }
-var se = Rt, qd = Ld, Gd = kd, Vd = Bd, Rr = zo, we, Xr;
+var ae = Rt, qd = Ld, Gd = kd, Vd = Bd, Rr = zo, we, Xr;
 typeof Symbol == "function" && typeof Symbol.for == "function" ? (we = Symbol.for("graceful-fs.queue"), Xr = Symbol.for("graceful-fs.previous")) : (we = "___graceful-fs.queue", Xr = "___graceful-fs.previous");
 function Wd() {
 }
@@ -313,31 +313,31 @@ Rr.debuglog ? Ht = Rr.debuglog("gfs4") : /\bgfs4\b/i.test(process.env.NODE_DEBUG
   e = "GFS4: " + e.split(/\n/).join(`
 GFS4: `), console.error(e);
 });
-if (!se[we]) {
+if (!ae[we]) {
   var Yd = De[we] || [];
-  ic(se, Yd), se.close = function(e) {
+  ic(ae, Yd), ae.close = function(e) {
     function t(n, r) {
-      return e.call(se, n, function(i) {
+      return e.call(ae, n, function(i) {
         i || Zs(), typeof r == "function" && r.apply(this, arguments);
       });
     }
     return Object.defineProperty(t, Xr, {
       value: e
     }), t;
-  }(se.close), se.closeSync = function(e) {
+  }(ae.close), ae.closeSync = function(e) {
     function t(n) {
-      e.apply(se, arguments), Zs();
+      e.apply(ae, arguments), Zs();
     }
     return Object.defineProperty(t, Xr, {
       value: e
     }), t;
-  }(se.closeSync), /\bgfs4\b/i.test(process.env.NODE_DEBUG || "") && process.on("exit", function() {
-    Ht(se[we]), Zl.equal(se[we].length, 0);
+  }(ae.closeSync), /\bgfs4\b/i.test(process.env.NODE_DEBUG || "") && process.on("exit", function() {
+    Ht(ae[we]), Zl.equal(ae[we].length, 0);
   });
 }
-De[we] || ic(De, se[we]);
-var Fe = Xo(Vd(se));
-process.env.TEST_GRACEFUL_FS_GLOBAL_PATCH && !se.__patched && (Fe = Xo(se), se.__patched = !0);
+De[we] || ic(De, ae[we]);
+var Fe = Xo(Vd(ae));
+process.env.TEST_GRACEFUL_FS_GLOBAL_PATCH && !ae.__patched && (Fe = Xo(ae), ae.__patched = !0);
 function Xo(e) {
   qd(e), e.gracefulify = Xo, e.createReadStream = H, e.createWriteStream = W;
   var t = e.readFile;
@@ -498,17 +498,17 @@ function Xo(e) {
   return e;
 }
 function Zt(e) {
-  Ht("ENQUEUE", e[0].name, e[1]), se[we].push(e), Ko();
+  Ht("ENQUEUE", e[0].name, e[1]), ae[we].push(e), Ko();
 }
 var Or;
 function Zs() {
-  for (var e = Date.now(), t = 0; t < se[we].length; ++t)
-    se[we][t].length > 2 && (se[we][t][3] = e, se[we][t][4] = e);
+  for (var e = Date.now(), t = 0; t < ae[we].length; ++t)
+    ae[we][t].length > 2 && (ae[we][t][3] = e, ae[we][t][4] = e);
   Ko();
 }
 function Ko() {
-  if (clearTimeout(Or), Or = void 0, se[we].length !== 0) {
-    var e = se[we].shift(), t = e[0], n = e[1], r = e[2], i = e[3], o = e[4];
+  if (clearTimeout(Or), Or = void 0, ae[we].length !== 0) {
+    var e = ae[we].shift(), t = e[0], n = e[1], r = e[2], i = e[3], o = e[4];
     if (i === void 0)
       Ht("RETRY", t.name, n), t.apply(null, n);
     else if (Date.now() - i >= 6e4) {
@@ -517,7 +517,7 @@ function Ko() {
       typeof s == "function" && s.call(null, r);
     } else {
       var a = Date.now() - o, c = Math.max(o - i, 1), p = Math.min(c * 1.2, 100);
-      a >= p ? (Ht("RETRY", t.name, n), t.apply(null, n.concat([i]))) : se[we].push(e);
+      a >= p ? (Ht("RETRY", t.name, n), t.apply(null, n.concat([i]))) : ae[we].push(e);
     }
     Or === void 0 && (Or = setTimeout(Ko, 0));
   }
@@ -591,7 +591,7 @@ function Ko() {
   );
 })(Vt);
 var Jo = {}, oc = {};
-const zd = re;
+const zd = ie;
 oc.checkPath = function(t) {
   if (process.platform === "win32" && /[<>:"|?*]/.test(t.replace(zd.parse(t).root, ""))) {
     const r = new Error(`Path contains invalid characters: ${t}`);
@@ -647,7 +647,7 @@ var uc = {
   utimesMillis: Zd,
   utimesMillisSync: eh
 };
-const yn = Vt, Ee = re, th = zo;
+const yn = Vt, Ee = ie, th = zo;
 function nh(e, t, n) {
   const r = n.dereference ? (i) => yn.stat(i, { bigint: !0 }) : (i) => yn.lstat(i, { bigint: !0 });
   return Promise.all([
@@ -741,7 +741,7 @@ var Tn = {
   isSrcSubdir: Qo,
   areIdentical: ar
 };
-const ke = Fe, Gn = re, sh = st.mkdirs, ah = Wt.pathExists, lh = uc.utimesMillis, Vn = Tn;
+const ke = Fe, Gn = ie, sh = st.mkdirs, ah = Wt.pathExists, lh = uc.utimesMillis, Vn = Tn;
 function ch(e, t, n, r) {
   typeof n == "function" && !r ? (r = n, n = {}) : typeof n == "function" && (n = { filter: n }), r = r || function() {
   }, n = n || {}, n.clobber = "clobber" in n ? !!n.clobber : !0, n.overwrite = "overwrite" in n ? !!n.overwrite : n.clobber, n.preserveTimestamps && process.arch === "ia32" && process.emitWarning(
@@ -839,7 +839,7 @@ function vh(e, t, n) {
   ke.unlink(t, (r) => r ? n(r) : ke.symlink(e, t, n));
 }
 var Th = ch;
-const $e = Fe, Wn = re, Ah = st.mkdirsSync, Sh = uc.utimesMillisSync, Yn = Tn;
+const $e = Fe, Wn = ie, Ah = st.mkdirsSync, Sh = uc.utimesMillisSync, Yn = Tn;
 function bh(e, t, n) {
   typeof n == "function" && (n = { filter: n }), n = n || {}, n.clobber = "clobber" in n ? !!n.clobber : !0, n.overwrite = "overwrite" in n ? !!n.overwrite : n.clobber, n.preserveTimestamps && process.arch === "ia32" && process.emitWarning(
     `Using the preserveTimestamps option in 32-bit node is not recommended;
@@ -935,7 +935,7 @@ var es = {
   copy: Bh(Th),
   copySync: Mh
 };
-const na = Fe, wc = re, ee = Zl, zn = process.platform === "win32";
+const na = Fe, wc = ie, ee = Zl, zn = process.platform === "win32";
 function vc(e) {
   [
     "unlink",
@@ -1091,7 +1091,7 @@ var hi = {
   remove: Gh(Vh),
   removeSync: Wh
 };
-const Yh = Ne.fromPromise, Sc = Vt, bc = re, Cc = st, $c = hi, sa = Yh(async function(t) {
+const Yh = Ne.fromPromise, Sc = Vt, bc = ie, Cc = st, $c = hi, sa = Yh(async function(t) {
   let n;
   try {
     n = await Sc.readdir(t);
@@ -1117,7 +1117,7 @@ var zh = {
   emptyDir: sa,
   emptydir: sa
 };
-const Xh = Ne.fromCallback, Rc = re, vt = Fe, Oc = st;
+const Xh = Ne.fromCallback, Rc = ie, vt = Fe, Oc = st;
 function Kh(e, t) {
   function n() {
     vt.writeFile(e, "", (r) => {
@@ -1160,7 +1160,7 @@ var Qh = {
   createFile: Xh(Kh),
   createFileSync: Jh
 };
-const Zh = Ne.fromCallback, Ic = re, _t = Fe, Dc = st, ep = Wt.pathExists, { areIdentical: Pc } = Tn;
+const Zh = Ne.fromCallback, Ic = ie, _t = Fe, Dc = st, ep = Wt.pathExists, { areIdentical: Pc } = Tn;
 function tp(e, t, n) {
   function r(i, o) {
     _t.link(i, o, (s) => {
@@ -1204,7 +1204,7 @@ var rp = {
   createLink: Zh(tp),
   createLinkSync: np
 };
-const Tt = re, jn = Fe, ip = Wt.pathExists;
+const Tt = ie, jn = Fe, ip = Wt.pathExists;
 function op(e, t, n) {
   if (Tt.isAbsolute(e))
     return jn.lstat(e, (r) => r ? (r.message = r.message.replace("lstat", "ensureSymlink"), n(r)) : n(null, {
@@ -1270,7 +1270,7 @@ var up = {
   symlinkType: lp,
   symlinkTypeSync: cp
 };
-const fp = Ne.fromCallback, Fc = re, Xe = Vt, xc = st, dp = xc.mkdirs, hp = xc.mkdirsSync, Lc = ap, pp = Lc.symlinkPaths, mp = Lc.symlinkPathsSync, Uc = up, gp = Uc.symlinkType, Ep = Uc.symlinkTypeSync, yp = Wt.pathExists, { areIdentical: kc } = Tn;
+const fp = Ne.fromCallback, Fc = ie, Xe = Vt, xc = st, dp = xc.mkdirs, hp = xc.mkdirsSync, Lc = ap, pp = Lc.symlinkPaths, mp = Lc.symlinkPathsSync, Uc = up, gp = Uc.symlinkType, Ep = Uc.symlinkTypeSync, yp = Wt.pathExists, { areIdentical: kc } = Tn;
 function _p(e, t, n, r) {
   r = typeof n == "function" ? n : r, n = typeof n == "function" ? !1 : n, Xe.lstat(t, (i, o) => {
     !i && o.isSymbolicLink() ? Promise.all([
@@ -1405,7 +1405,7 @@ var Pp = {
   writeJson: Ir.writeFile,
   writeJsonSync: Ir.writeFileSync
 };
-const Np = Ne.fromCallback, Hn = Fe, jc = re, Hc = st, Fp = Wt.pathExists;
+const Np = Ne.fromCallback, Hn = Fe, jc = ie, Hc = st, Fp = Wt.pathExists;
 function xp(e, t, n, r) {
   typeof n == "function" && (r = n, n = "utf8");
   const i = jc.dirname(e);
@@ -1450,7 +1450,7 @@ Pe.writeJSONSync = Pe.writeJsonSync;
 Pe.readJSON = Pe.readJson;
 Pe.readJSONSync = Pe.readJsonSync;
 var Wp = Pe;
-const Yp = Fe, Ro = re, zp = es.copy, qc = hi.remove, Xp = st.mkdirp, Kp = Wt.pathExists, ma = Tn;
+const Yp = Fe, Ro = ie, zp = es.copy, qc = hi.remove, Xp = st.mkdirp, Kp = Wt.pathExists, ma = Tn;
 function Jp(e, t, n, r) {
   typeof n == "function" && (r = n, n = {}), n = n || {};
   const i = n.overwrite || n.clobber || !1;
@@ -1484,7 +1484,7 @@ function Zp(e, t, n, r) {
   }, (o) => o ? r(o) : qc(e, r));
 }
 var em = Jp;
-const Gc = Fe, Oo = re, tm = es.copySync, Vc = hi.removeSync, nm = st.mkdirpSync, Ea = Tn;
+const Gc = Fe, Oo = ie, tm = es.copySync, Vc = hi.removeSync, nm = st.mkdirpSync, Ea = Tn;
 function rm(e, t, n) {
   n = n || {};
   const r = n.overwrite || n.clobber || !1, { srcStat: i, isChangingCase: o = !1 } = Ea.checkPathsSync(e, t, "move", n);
@@ -2809,8 +2809,8 @@ var ur = {}, ou = {};
     });
     function i(d) {
       for (var u = Math.max(t.MAX_BUFFER_LENGTH, 10), S = 0, T = 0, K = n.length; T < K; T++) {
-        var ie = d[n[T]].length;
-        if (ie > u)
+        var oe = d[n[T]].length;
+        if (oe > u)
           switch (n[T]) {
             case "textNode":
               F(d);
@@ -2824,7 +2824,7 @@ var ur = {}, ou = {};
             default:
               M(d, "Max buffer length exceeded: " + n[T]);
           }
-        S = Math.max(S, ie);
+        S = Math.max(S, oe);
       }
       var ce = t.MAX_BUFFER_LENGTH - S;
       d.bufferCheckPosition = ce + d.position;
@@ -3345,8 +3345,8 @@ Char: ` + d.c), u = new Error(u), d.error = u, G(d, "onerror", u), d;
       d.opt.xmlns && (S.ns = u.ns), d.attribList.length = 0, $(d, "onopentagstart", S);
     }
     function de(d, u) {
-      var S = d.indexOf(":"), T = S < 0 ? ["", d] : d.split(":"), K = T[0], ie = T[1];
-      return u && d === "xmlns" && (K = "xmlns", ie = ""), { prefix: K, local: ie };
+      var S = d.indexOf(":"), T = S < 0 ? ["", d] : d.split(":"), K = T[0], oe = T[1];
+      return u && d === "xmlns" && (K = "xmlns", oe = ""), { prefix: K, local: oe };
     }
     function B(d) {
       if (d.strict || (d.attribName = d.attribName[d.looseCase]()), d.attribList.indexOf(d.attribName) !== -1 || d.tag.attributes.hasOwnProperty(d.attribName)) {
@@ -3369,8 +3369,8 @@ Actual: ` + d.attribValue
 Actual: ` + d.attribValue
             );
           else {
-            var K = d.tag, ie = d.tags[d.tags.length - 1] || d;
-            K.ns === ie.ns && (K.ns = Object.create(ie.ns)), K.ns[T] = d.attribValue;
+            var K = d.tag, oe = d.tags[d.tags.length - 1] || d;
+            K.ns === oe.ns && (K.ns = Object.create(oe.ns)), K.ns[T] = d.attribValue;
           }
         d.attribList.push([d.attribName, d.attribValue]);
       } else
@@ -3394,8 +3394,8 @@ Actual: ` + d.attribValue
             uri: S.ns[Jt]
           });
         });
-        for (var ie = 0, ce = d.attribList.length; ie < ce; ie++) {
-          var Ae = d.attribList[ie], Se = Ae[0], We = Ae[1], he = de(Se, !0), Ye = he.prefix, xi = he.local, wr = Ye === "" ? "" : S.ns[Ye] || "", dt = {
+        for (var oe = 0, ce = d.attribList.length; oe < ce; oe++) {
+          var Ae = d.attribList[oe], Se = Ae[0], We = Ae[1], he = de(Se, !0), Ye = he.prefix, xi = he.local, wr = Ye === "" ? "" : S.ns[Ye] || "", dt = {
             name: Se,
             value: We,
             prefix: Ye,
@@ -3437,7 +3437,7 @@ Actual: ` + d.attribValue
         return;
       }
       d.tagName = S;
-      for (var ie = d.tags.length; ie-- > u; ) {
+      for (var oe = d.tags.length; oe-- > u; ) {
         var ce = d.tag = d.tags.pop();
         d.tagName = d.tag.name, $(d, "onclosetag", d.tagName);
         var Ae = {};
@@ -3490,10 +3490,10 @@ Actual: ` + d.attribValue
             continue;
           case _.TEXT:
             if (u.sawRoot && !u.closedRoot) {
-              for (var ie = S - 1; T && T !== "<" && T !== "&"; )
+              for (var oe = S - 1; T && T !== "<" && T !== "&"; )
                 T = Kt(d, S++), T && u.trackPosition && (u.position++, T === `
 ` ? (u.line++, u.column = 0) : u.column++);
-              u.textNode += d.substring(ie, S - 1);
+              u.textNode += d.substring(oe, S - 1);
             }
             T === "<" && !(u.sawRoot && u.closedRoot && !u.strict) ? (u.state = _.OPEN_WAKA, u.startTagPosition = u.position) : (!H(T) && (!u.sawRoot || u.closedRoot) && x(u, "Text data outside of root node."), T === "&" ? u.state = _.TEXT_ENTITY : u.textNode += T);
             continue;
@@ -3555,10 +3555,10 @@ Actual: ` + d.attribValue
             T !== ">" ? (x(u, "Malformed comment"), u.comment += "--" + T, u.state = _.COMMENT) : u.doctype && u.doctype !== !0 ? u.state = _.DOCTYPE_DTD : u.state = _.TEXT;
             continue;
           case _.CDATA:
-            for (var ie = S - 1; T && T !== "]"; )
+            for (var oe = S - 1; T && T !== "]"; )
               T = Kt(d, S++), T && u.trackPosition && (u.position++, T === `
 ` ? (u.line++, u.column = 0) : u.column++);
-            u.cdata += d.substring(ie, S - 1), T === "]" && (u.state = _.CDATA_ENDING);
+            u.cdata += d.substring(oe, S - 1), T === "]" && (u.state = _.CDATA_ENDING);
             continue;
           case _.CDATA_ENDING:
             T === "]" ? u.state = _.CDATA_ENDING_2 : (u.cdata += "]" + T, u.state = _.CDATA);
@@ -3683,7 +3683,7 @@ Actual: ` + d.attribValue
     /*! http://mths.be/fromcodepoint v0.1.0 by @mathias */
     String.fromCodePoint || function() {
       var d = String.fromCharCode, u = Math.floor, S = function() {
-        var T = 16384, K = [], ie, ce, Ae = -1, Se = arguments.length;
+        var T = 16384, K = [], oe, ce, Ae = -1, Se = arguments.length;
         if (!Se)
           return "";
         for (var We = ""; ++Ae < Se; ) {
@@ -3693,7 +3693,7 @@ Actual: ` + d.attribValue
           he > 1114111 || // not a valid Unicode code point
           u(he) !== he)
             throw RangeError("Invalid code point: " + he);
-          he <= 65535 ? K.push(he) : (he -= 65536, ie = (he >> 10) + 55296, ce = he % 1024 + 56320, K.push(ie, ce)), (Ae + 1 === Se || K.length > T) && (We += d.apply(null, K), K.length = 0);
+          he <= 65535 ? K.push(he) : (he -= 65536, oe = (he >> 10) + 55296, ce = he % 1024 + 56320, K.push(oe, ce)), (Ae + 1 === Se || K.length > T) && (We += d.apply(null, K), K.length = 0);
         }
         return We;
       };
@@ -6396,7 +6396,7 @@ ii.exports;
         return !0;
     return !1;
   }
-  function ie(m, A) {
+  function oe(m, A) {
     for (var C = -1, L = Array(m); ++C < m; )
       L[C] = A(C);
     return L;
@@ -6565,13 +6565,13 @@ ii.exports;
   }
   ht.prototype.clear = Zf, ht.prototype.delete = ed, ht.prototype.get = td, ht.prototype.has = nd, ht.prototype.set = rd;
   function id(m, A) {
-    var C = br(m), L = !C && _d(m), te = !C && !L && ji(m), q = !C && !L && !te && Ys(m), le = C || L || te || q, ge = le ? ie(m.length, String) : [], ye = ge.length;
-    for (var oe in m)
-      tt.call(m, oe) && !(le && // Safari 9 has enumerable `arguments.length` in strict mode.
-      (oe == "length" || // Node.js 0.10 has enumerable non-index properties on buffers.
-      te && (oe == "offset" || oe == "parent") || // PhantomJS 2 has enumerable non-index properties on typed arrays.
-      q && (oe == "buffer" || oe == "byteLength" || oe == "byteOffset") || // Skip index properties.
-      pd(oe, ye))) && ge.push(oe);
+    var C = br(m), L = !C && _d(m), te = !C && !L && ji(m), q = !C && !L && !te && Ys(m), le = C || L || te || q, ge = le ? oe(m.length, String) : [], ye = ge.length;
+    for (var se in m)
+      tt.call(m, se) && !(le && // Safari 9 has enumerable `arguments.length` in strict mode.
+      (se == "length" || // Node.js 0.10 has enumerable non-index properties on buffers.
+      te && (se == "offset" || se == "parent") || // PhantomJS 2 has enumerable non-index properties on typed arrays.
+      q && (se == "buffer" || se == "byteLength" || se == "byteOffset") || // Skip index properties.
+      pd(se, ye))) && ge.push(se);
     return ge;
   }
   function Ar(m, A) {
@@ -6594,9 +6594,9 @@ ii.exports;
     return m === A ? !0 : m == null || A == null || !Nn(m) && !Nn(A) ? m !== m && A !== A : sd(m, A, C, L, Bs, te);
   }
   function sd(m, A, C, L, te, q) {
-    var le = br(m), ge = br(A), ye = le ? c : pt(m), oe = ge ? c : pt(A);
-    ye = ye == a ? b : ye, oe = oe == a ? b : oe;
-    var Be = ye == b, ze = oe == b, be = ye == oe;
+    var le = br(m), ge = br(A), ye = le ? c : pt(m), se = ge ? c : pt(A);
+    ye = ye == a ? b : ye, se = se == a ? b : se;
+    var Be = ye == b, ze = se == b, be = ye == se;
     if (be && ji(m)) {
       if (!ji(A))
         return !1;
@@ -6634,9 +6634,9 @@ ii.exports;
     var le = C & i, ge = m.length, ye = A.length;
     if (ge != ye && !(le && ye > ge))
       return !1;
-    var oe = q.get(m);
-    if (oe && q.get(A))
-      return oe == A;
+    var se = q.get(m);
+    if (se && q.get(A))
+      return se == A;
     var Be = -1, ze = !0, be = C & o ? new Tr() : void 0;
     for (q.set(m, A), q.set(A, m); ++Be < ge; ) {
       var He = m[Be], qe = A[Be];
@@ -6686,9 +6686,9 @@ ii.exports;
         var ye = L & i;
         if (ge || (ge = Ye), m.size != A.size && !ye)
           return !1;
-        var oe = le.get(m);
-        if (oe)
-          return oe == A;
+        var se = le.get(m);
+        if (se)
+          return se == A;
         L |= o, le.set(m, A);
         var Be = js(ge(m), ge(A), L, te, q, le);
         return le.delete(m), Be;
@@ -6699,7 +6699,7 @@ ii.exports;
     return !1;
   }
   function fd(m, A, C, L, te, q) {
-    var le = C & i, ge = Hs(m), ye = ge.length, oe = Hs(A), Be = oe.length;
+    var le = C & i, ge = Hs(m), ye = ge.length, se = Hs(A), Be = se.length;
     if (ye != Be && !le)
       return !1;
     for (var ze = ye; ze--; ) {
@@ -6849,7 +6849,7 @@ var cw = ii.exports;
 Object.defineProperty(pr, "__esModule", { value: !0 });
 pr.DownloadedUpdateHelper = void 0;
 pr.createTempUpdateFile = pw;
-const uw = sr, fw = Rt, hl = cw, Ut = It, fn = re;
+const uw = sr, fw = Rt, hl = cw, Ut = It, fn = ie;
 class dw {
   constructor(t) {
     this.cacheDir = t, this._file = null, this._packageFile = null, this.versionInfo = null, this.fileInfo = null, this._downloadedFileInfo = null;
@@ -6947,7 +6947,7 @@ async function pw(e, t, n) {
 var bi = {}, Ss = {};
 Object.defineProperty(Ss, "__esModule", { value: !0 });
 Ss.getAppCacheDir = gw;
-const so = re, mw = ui;
+const so = ie, mw = ui;
 function gw() {
   const e = (0, mw.homedir)();
   let t;
@@ -6955,7 +6955,7 @@ function gw() {
 }
 Object.defineProperty(bi, "__esModule", { value: !0 });
 bi.ElectronAppAdapter = void 0;
-const pl = re, Ew = Ss;
+const pl = ie, Ew = Ss;
 class yw {
   constructor(t = qt.app) {
     this.app = t;
@@ -7634,7 +7634,7 @@ Oi.KeygenProvider = Yw;
 var Ii = {};
 Object.defineProperty(Ii, "__esModule", { value: !0 });
 Ii.PrivateGitHubProvider = void 0;
-const en = me, zw = ve, Xw = re, Tl = Ot, Al = et, Kw = $t, Jw = fe;
+const en = me, zw = ve, Xw = ie, Tl = Ot, Al = et, Kw = $t, Jw = fe;
 class Qw extends Kw.BaseGitHubProvider {
   constructor(t, n, r, i) {
     super(t, "api.github.com", i), this.updater = n, this.token = r;
@@ -8307,7 +8307,7 @@ var Dt = {};
 })(Dt);
 Object.defineProperty(St, "__esModule", { value: !0 });
 St.NoOpLogger = St.AppUpdater = void 0;
-const Oe = me, Rv = sr, Ov = ui, Iv = ec, je = It, Dv = ve, yo = _i, Ge = re, kt = uf, Pl = pr, Pv = bi, Nl = ff, Nv = mr, _o = Ci, wo = nc, Fv = Di, tn = Dt;
+const Oe = me, Rv = sr, Ov = ui, Iv = ec, je = It, Dv = ve, yo = _i, Ge = ie, kt = uf, Pl = pr, Pv = bi, Nl = ff, Nv = mr, _o = Ci, wo = nc, Fv = Di, tn = Dt;
 class bs extends Iv.EventEmitter {
   /**
    * Get the update channel. Doesn't return `channel` from the update configuration, only if was previously set.
@@ -8719,7 +8719,7 @@ function Fl({ updateFile: e, packageFile: t }) {
 }
 Object.defineProperty(Yt, "__esModule", { value: !0 });
 Yt.BaseUpdater = void 0;
-const xl = ci, vo = re, Lv = St;
+const xl = ci, vo = ie, Lv = St;
 class Uv extends Lv.AppUpdater {
   constructor(t, n) {
     super(t, n), this.quitAndInstallCalled = !1, this.quitHandlerAdded = !1;
@@ -8845,7 +8845,7 @@ async function jv(e) {
 }
 Object.defineProperty(Zn, "__esModule", { value: !0 });
 Zn.AppImageUpdater = void 0;
-const To = me, Ll = ci, Hv = It, qv = Rt, rn = re, Gv = Yt, Vv = Er, Wv = fe, Ul = Dt;
+const To = me, Ll = ci, Hv = It, qv = Rt, rn = ie, Gv = Yt, Vv = Er, Wv = fe, Ul = Dt;
 class Yv extends Gv.BaseUpdater {
   constructor(t, n) {
     super(t, n);
@@ -9127,7 +9127,7 @@ nr.RpmUpdater = Rs;
 var rr = {};
 Object.defineProperty(rr, "__esModule", { value: !0 });
 rr.MacUpdater = void 0;
-const jl = me, Ao = It, rT = Rt, Hl = re, iT = Pd, oT = St, sT = fe, ql = ci, Gl = sr;
+const jl = me, Ao = It, rT = Rt, Hl = ie, iT = Pd, oT = St, sT = fe, ql = ci, Gl = sr;
 class Os extends oT.AppUpdater {
   constructor(t, n) {
     super(t, n), this.nativeUpdater = qt.autoUpdater, this.squirrelDownloadedUpdate = !1, this.nativeUpdater.on("error", (r) => {
@@ -9268,7 +9268,7 @@ rr.MacUpdater = Os;
 var ir = {}, Is = {};
 Object.defineProperty(Is, "__esModule", { value: !0 });
 Is.verifySignature = lT;
-const Vl = me, Tf = ci, aT = ui, Wl = re;
+const Vl = me, Tf = ci, aT = ui, Wl = ie;
 function Af(e, t) {
   return ['set "PSModulePath=" & chcp 65001 >NUL & powershell.exe', ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", e], {
     shell: !0,
@@ -9340,7 +9340,7 @@ function uT() {
 }
 Object.defineProperty(ir, "__esModule", { value: !0 });
 ir.NsisUpdater = void 0;
-const Gr = me, Yl = re, fT = Yt, dT = Er, zl = Dt, hT = fe, pT = It, mT = Is, Xl = Ot;
+const Gr = me, Yl = ie, fT = Yt, dT = Er, zl = Dt, hT = fe, pT = It, mT = Is, Xl = Ot;
 class gT extends fT.BaseUpdater {
   constructor(t, n) {
     super(t, n), this._verifyUpdateCodeSignature = (r, i) => (0, mT.verifySignature)(r, i, this._logger);
@@ -9452,7 +9452,7 @@ ir.NsisUpdater = gT;
     for (var b in w) b !== "default" && !Object.prototype.hasOwnProperty.call(v, b) && t(v, w, b);
   };
   Object.defineProperty(e, "__esModule", { value: !0 }), e.NsisUpdater = e.MacUpdater = e.RpmUpdater = e.PacmanUpdater = e.DebUpdater = e.AppImageUpdater = e.Provider = e.NoOpLogger = e.AppUpdater = e.BaseUpdater = void 0;
-  const r = It, i = re;
+  const r = It, i = ie;
   var o = Yt;
   Object.defineProperty(e, "BaseUpdater", { enumerable: !0, get: function() {
     return o.BaseUpdater;
@@ -9569,7 +9569,7 @@ function wT() {
     {
       label: "Quit TraceTime",
       click: () => {
-        yr = !0, ae.quit();
+        yr = !0, re.quit();
       }
     }
   ]);
@@ -9578,8 +9578,8 @@ function wT() {
   }, 1e4);
 }
 function si() {
-  if (ae.isPackaged) {
-    const t = ae.getPath("userData"), n = ne.join(process.resourcesPath, "ignored_processes.txt"), r = ne.join(t, "ignored_processes.txt");
+  if (re.isPackaged) {
+    const t = re.getPath("userData"), n = ne.join(process.resourcesPath, "ignored_processes.txt"), r = ne.join(t, "ignored_processes.txt");
     return !Ie.existsSync(r) && Ie.existsSync(n) && Ie.copyFileSync(n, r), {
       trackerExe: ne.join(process.resourcesPath, "tracker.exe"),
       sqliteExe: ne.join(process.resourcesPath, "sqlite3.exe"),
@@ -9717,15 +9717,15 @@ function Fi() {
     V == null || V.webContents.send("main-process-message", (/* @__PURE__ */ new Date()).toLocaleString());
   }), Vo ? V.loadURL(Vo) : V.loadFile(ne.join(bf, "index.html"));
 }
-ae.on("window-all-closed", () => {
-  yr && ae.quit();
+re.on("window-all-closed", () => {
+  yr && re.quit();
 });
-ae.on("activate", () => {
+re.on("activate", () => {
   $o.getAllWindows().length === 0 && Fi();
 });
 let li = !1;
-ae.on("before-quit", async (e) => {
-  yr = !0, En && (clearInterval(En), En = null), Ce && !li && (e.preventDefault(), li = !0, await ai(), ae.quit());
+re.on("before-quit", async (e) => {
+  yr = !0, En && (clearInterval(En), En = null), Ce && !li && (e.preventDefault(), li = !0, await ai(), re.quit());
 });
 const Un = /* @__PURE__ */ new Map();
 async function vT(e) {
@@ -9735,7 +9735,7 @@ async function vT(e) {
   try {
     if (!Ie.existsSync(e))
       return Un.set(e, null), null;
-    const t = await ae.getFileIcon(e, { size: "normal" }), n = t.isEmpty() ? null : t.toDataURL();
+    const t = await re.getFileIcon(e, { size: "normal" }), n = t.isEmpty() ? null : t.toDataURL();
     return Un.set(e, n), n;
   } catch {
     return Un.set(e, null), null;
@@ -9825,17 +9825,17 @@ async function Yo(e, t) {
   }).sort((y, E) => E.total_duration - y.total_duration);
   return { totalOpenSeconds: f, totalFocusSeconds: h, appTotals: g, sessions: c, metaMap: o };
 }
-const Cf = ae.requestSingleInstanceLock();
-Cf ? ae.on("second-instance", () => {
+const Cf = re.requestSingleInstanceLock();
+Cf ? re.on("second-instance", () => {
   !V || V.isDestroyed() ? Fi() : (V.isMinimized() && V.restore(), V.show(), V.focus());
-}) : ae.quit();
+}) : re.quit();
 function Co() {
-  const e = ae.isPackaged ? ["--hidden"] : [ne.resolve(ae.getAppPath()), "--hidden"];
+  const e = re.isPackaged ? ["--hidden"] : [ne.resolve(re.getAppPath()), "--hidden"];
   return { path: process.execPath, args: e };
 }
 let Jl = null;
 function AT() {
-  ae.isPackaged && (on.autoDownload = !0, on.autoInstallOnAppQuit = !0, on.on("update-downloaded", (e) => {
+  re.isPackaged && (on.autoDownload = !0, on.autoInstallOnAppQuit = !0, on.on("update-downloaded", (e) => {
     Jl = e.version, V == null || V.webContents.send("app:update-ready", e.version);
   }), Ue.handle("app:get-update-ready", () => Jl), Ue.handle("app:restart-and-update", async () => {
     yr = !0, await ai(), on.quitAndInstall(!0, !0);
@@ -9843,27 +9843,28 @@ function AT() {
     on.checkForUpdates();
   }, 4 * 60 * 60 * 1e3));
 }
-ae.whenReady().then(() => {
+re.whenReady().then(() => {
   if (!Cf) return;
   const e = Co();
-  ae.isPackaged && (ae.getLoginItemSettings(e).openAtLogin || ae.setLoginItemSettings({
+  re.isPackaged && (re.getLoginItemSettings(e).openAtLogin || re.setLoginItemSettings({
     openAtLogin: !0,
     ...e
   })), wT(), AT(), Xs.on("resume", () => {
     Wo();
   }), Xs.on("shutdown", () => {
     yr = !0, Ce && !li && (li = !0, ai().finally(() => {
-      ae.quit();
+      re.quit();
     }));
   }), Ue.handle(
     "app:get-autostart",
-    () => ae.getLoginItemSettings(Co()).openAtLogin
+    () => re.isPackaged ? re.getLoginItemSettings(Co()).openAtLogin : !1
   ), Ue.handle("app:set-autostart", (i, o) => {
+    if (!re.isPackaged) return !1;
     const s = Co();
-    return ae.setLoginItemSettings({
+    return re.setLoginItemSettings({
       openAtLogin: o,
       ...s
-    }), ae.getLoginItemSettings(s).openAtLogin;
+    }), re.getLoginItemSettings(s).openAtLogin;
   }), Ue.handle("tracker:start", () => Kl()), Ue.handle("tracker:stop", () => ai()), Ue.handle("tracker:status", () => ({
     running: !!(Ce && !Ce.killed),
     pid: (Ce == null ? void 0 : Ce.pid) ?? null

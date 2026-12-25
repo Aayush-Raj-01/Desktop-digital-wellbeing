@@ -638,9 +638,12 @@ app.whenReady().then(() => {
     }
   })
   ipcMain.handle('app:get-autostart', () =>
-    app.getLoginItemSettings(getLoginOptions()).openAtLogin,
+    app.isPackaged
+      ? app.getLoginItemSettings(getLoginOptions()).openAtLogin
+      : false,
   )
   ipcMain.handle('app:set-autostart', (_event, enabled: boolean) => {
+    if (!app.isPackaged) return false
     const opts = getLoginOptions()
     app.setLoginItemSettings({
       openAtLogin: enabled,
