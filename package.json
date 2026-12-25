@@ -1,7 +1,7 @@
 {
   "name": "tracker",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -45,11 +45,10 @@
       }
     ]
   },
-
-  "publish":[
+  "publish": [
     {
       "provider": "github",
-      "owner" : "Aayush-Raj-01",
+      "owner": "Aayush-Raj-01",
       "repo": "https://github.com/Aayush-Raj-01/Desktop-digital-wellbeing"
     }
   ],
