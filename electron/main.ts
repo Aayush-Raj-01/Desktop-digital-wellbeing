@@ -1,7 +1,6 @@
 import { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, powerMonitor, shell } from 'electron'
-import { ChildProcessWithoutNullStreams ,execFile,spawn } from 'node:child_process'
+import { ChildProcess, ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
-import {promisify} from 'node:util'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import updaterPkg from 'electron-updater'
@@ -12,7 +11,6 @@ const { autoUpdater } = updaterPkg
 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const execFileAsync = promisify(execFile)
 
 // The built directory structure
 //
@@ -53,6 +51,25 @@ function showMainWindow() {
 }
 
 let trayTooltipTimer: NodeJS.Timeout | null = null
+const activeSqliteProcs = new Set<ChildProcess>()
+
+function clearTrayTooltipTimer() {
+  if (trayTooltipTimer) {
+    clearInterval(trayTooltipTimer)
+    trayTooltipTimer = null
+  }
+}
+
+function stopAllSqliteQueries() {
+  for (const proc of activeSqliteProcs) {
+    try {
+      proc.kill()
+    } catch {
+      // ignore if already exited
+    }
+  }
+  activeSqliteProcs.clear()
+}
 
 function formatDurationShort(totalSeconds: number): string {
   const secs = Math.max(0, Math.floor(totalSeconds))
@@ -112,7 +129,7 @@ function createTray() {
   tray.on('double-click', showMainWindow)
 
   void updateTrayTooltip()
-  if (trayTooltipTimer) clearInterval(trayTooltipTimer)
+  clearTrayTooltipTimer()
   trayTooltipTimer = setInterval(() => {
     void updateTrayTooltip()
   }, 10000)
@@ -147,6 +164,9 @@ function getTrackPaths() {
 }
 
 function startTracker() {
+  if (isQuitting) {
+    return { running: false, pid: null }
+  }
   if (trackerProc && !trackerProc.killed) {
     return { running: true, pid: trackerProc.pid ?? null }
   }
@@ -200,15 +220,30 @@ function stopTracker(): Promise<void> {
     const child = trackerProc
     if (!child) return resolve()
 
-    const fallback = setTimeout(() => {
-      if (!child.killed) child.kill()
+    let settled = false
+    let hardKillTimer: NodeJS.Timeout | null = null
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(fallback)
+      if (hardKillTimer) clearTimeout(hardKillTimer)
+      if (trackerProc === child) trackerProc = null
       resolve()
+    }
+
+    const fallback = setTimeout(() => {
+      if (child.pid && process.platform === 'win32') {
+        execFile('taskkill', ['/F', '/T', '/PID', String(child.pid)], { windowsHide: true }, () => {
+          finish()
+        })
+        hardKillTimer = setTimeout(finish, 1000)
+        return
+      }
+      if (!child.killed) child.kill('SIGKILL')
+      hardKillTimer = setTimeout(finish, 1000)
     }, 2500)
 
-    child.once('exit', () => {
-      clearTimeout(fallback)
-      resolve()
-    })
+    child.once('exit', finish)
 
     try {
       child.stdin.write('stop\n')
@@ -219,7 +254,24 @@ function stopTracker(): Promise<void> {
   })
 }
 
+function execSqliteFile(sqliteExe: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      sqliteExe,
+      args,
+      { windowsHide: true, timeout: 10000 },
+      (err, stdout) => {
+        activeSqliteProcs.delete(child)
+        if (err) reject(err)
+        else resolve(stdout)
+      },
+    )
+    activeSqliteProcs.add(child)
+  })
+}
+
 async function runSqliteJson<T>(sql: string): Promise<T[]> {
+  if (isQuitting) return []
   const { sqliteExe, dbPath } = getTrackPaths()
   if (!fs.existsSync(dbPath) || !fs.existsSync(sqliteExe)) return []
 
@@ -234,14 +286,14 @@ async function runSqliteJson<T>(sql: string): Promise<T[]> {
   ]
 
   for (let attempt = 0; attempt < 4; attempt++) {
+    if (isQuitting) return []
     try {
-      const { stdout } = await execFileAsync(sqliteExe, args, {
-        windowsHide: true,
-        timeout: 10000,
-      })
+      const stdout = await execSqliteFile(sqliteExe, args)
+      if (isQuitting) return []
       const trimmed = stdout.trim()
       return trimmed ? (JSON.parse(trimmed) as T[]) : []
     } catch (err) {
+      if (isQuitting) return []
       const msg = err instanceof Error ? err.message : String(err)
       if (msg.includes('no such table')) return []
       if (attempt < 3) {
@@ -358,10 +410,8 @@ let isStoppingTracker = false
 
 app.on('before-quit', async (e) => {
   isQuitting = true
-  if (trayTooltipTimer) {
-    clearInterval(trayTooltipTimer)
-    trayTooltipTimer = null
-  }
+  clearTrayTooltipTimer()
+  stopAllSqliteQueries()
   if (trackerProc && !isStoppingTracker) {
     e.preventDefault()
     isStoppingTracker = true
@@ -585,22 +635,44 @@ function getLoginOptions() {
 }
 
 let updateReadyVersion: string | null = null
+let isInstallingUpdate = false
 
 function setupAutoUpdate(){
   if(!app.isPackaged) return
 
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.autoRunAppAfterInstall = true
 
+  autoUpdater.on('error', (err) => {
+    console.error('[autoUpdater error]', err)
+  })
   autoUpdater.on('update-downloaded',(info) => {
     updateReadyVersion = info.version
     win?.webContents.send('app:update-ready',info.version)
   })
   ipcMain.handle('app:get-update-ready', () => updateReadyVersion)
   ipcMain.handle('app:restart-and-update',async () => {
+    if (isInstallingUpdate) return
+    isInstallingUpdate = true
     isQuitting = true
-    await stopTracker()
-    autoUpdater.quitAndInstall(true,true)
+    isStoppingTracker = true
+    clearTrayTooltipTimer()
+    stopAllSqliteQueries()
+    try {
+      await stopTracker()
+      if (tray && !tray.isDestroyed()) {
+        tray.destroy()
+        tray = null
+      }
+      autoUpdater.quitAndInstall(false, true)
+    } catch (err) {
+      isInstallingUpdate = false
+      isQuitting = false
+      isStoppingTracker = false
+      console.error('[app:restart-and-update]', err)
+      throw err
+    }
   })
 
   void autoUpdater.checkForUpdates()
